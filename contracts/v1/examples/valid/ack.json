@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.1",
+  "device_id": "esp01",
+  "site_id": "sim-site",
+  "data_source": "simulation",
+  "boot_id": "sim-01",
+  "seq": 6,
+  "timestamp": "2026-12-22T17:30:00+08:00",
+  "time_valid": true,
+  "command_id": "sim-c7",
+  "result": "ACCEPTED",
+  "reason": "QUEUED",
+  "mode": "MANUAL",
+  "lamp_command": "ON",
+  "lamp_feedback": "ON",
+  "kind": "ack"
+}

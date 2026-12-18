@@ -1,0 +1,14 @@
+{
+  "data_source": "simulation",
+  "site_id": "sim-site",
+  "device_id": "esp01",
+  "device_boot": "sim-01",
+  "host_boot": "host-1",
+  "now": "2026-12-22T17:30:00+08:00",
+  "max_lease_s": 900,
+  "command_ttl_s": 60,
+  "dark_s": 120,
+  "bright_s": 60,
+  "recovery_samples": 3,
+  "max_gap_s": 60
+}

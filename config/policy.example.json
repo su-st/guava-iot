@@ -1,0 +1,15 @@
+{
+  "hardware_enabled": false,
+  "line_enabled": false,
+  "dark_s": null,
+  "bright_s": null,
+  "max_gap_s": null,
+  "threshold": null,
+  "feedback_timeout_s": null,
+  "command_ttl_s": null,
+  "max_lease_s": null,
+  "cutoff": null,
+  "sunrise_margin_s": null,
+  "clock_ttl_s": null,
+  "recovery_samples": null
+}

@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.1",
+  "device_id": "esp01",
+  "site_id": "sim-site",
+  "data_source": "simulation",
+  "boot_id": "sim-01",
+  "seq": 3,
+  "timestamp": "2026-12-22T17:30:00+08:00",
+  "time_valid": true,
+  "online": true,
+  "uptime_ms": 600000,
+  "time_source": "NTP",
+  "schedule_version": 3,
+  "schedule_valid": true,
+  "active_event_ids": [],
+  "error": null,
+  "kind": "status"
+}

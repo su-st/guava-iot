@@ -1,0 +1,2 @@
+data_source,timestamp,sensor_id,ambient_raw,reference_lux,reference_type,reference_device,condition_id,session_id,supply_voltage,location,notes
+simulation,2026-12-21T17:20:00+08:00,simA,1800,,none,,dim,sim1,,sim-site,unverified

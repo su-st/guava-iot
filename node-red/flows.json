@@ -1,0 +1,129 @@
+[
+  {
+    "id": "a124000000000003",
+    "type": "subflow",
+    "name": "D 模擬通知",
+    "info": "只接受模擬事件，無 HTTP 節點",
+    "in": [
+      {
+        "x": 50,
+        "y": 120,
+        "wires": [
+          {
+            "id": "a124000000000004"
+          }
+        ]
+      }
+    ],
+    "out": [
+      {
+        "x": 480,
+        "y": 120,
+        "wires": [
+          {
+            "id": "a124000000000004",
+            "port": 0
+          }
+        ]
+      }
+    ],
+    "env": [],
+    "meta": {},
+    "color": "#DDAA99"
+  },
+  {
+    "id": "a124000000000004",
+    "type": "function",
+    "z": "a124000000000003",
+    "name": "依事件與階段去重",
+    "func": "const m=msg.payload;\nif (!m || m.data_source!==\"simulation\" || m.kind!==\"event\" || !m.event_id ||\n ![\"CONFIRMED\",\"DEGRADED\",\"FAILED\",\"RECOVERED\"].includes(m.phase)) return null;\nconst key=JSON.stringify([m.device_id,m.event_id,m.phase,\"mock\"]);\nconst sent=context.get(\"sent\")||[];\nif(sent.includes(key)) return null;\ncontext.set(\"sent\",sent.concat(key));\nmsg.payload={status:\"MOCK_ONLY\",key,reason:m.decision_reason,strategy:m.control_strategy,\n feedback:m.lamp_feedback,limits:m.limitations,source:m.normal_source};\nreturn msg;",
+    "outputs": 1,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 240,
+    "y": 120,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "a124000000000000",
+    "type": "tab",
+    "label": "C 離線測試",
+    "disabled": false,
+    "info": "僅模擬，匯入整合版 flows.json"
+  },
+  {
+    "id": "a124000000000001",
+    "type": "inject",
+    "z": "a124000000000000",
+    "name": "模擬事件",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "topic": "guava/sim/esp01/event",
+    "payload": "{\"schema_version\":\"1.1\",\"device_id\":\"esp01\",\"site_id\":\"sim-site\",\"data_source\":\"simulation\",\"boot_id\":\"sim-01\",\"seq\":2,\"timestamp\":\"2026-12-22T17:30:00+08:00\",\"time_valid\":true,\"ambient_health\":\"VALID\",\"control_strategy\":\"NORMAL\",\"decision_reason\":\"DARK_CONFIRMED\",\"schedule_valid\":true,\"candidate_s1\":null,\"candidate_s2\":null,\"lamp_command\":\"ON\",\"lamp_feedback\":\"ON\",\"mode\":\"AUTO\",\"config_version\":\"sim-c1\",\"schedule_version\":3,\"event_id\":\"esp01-sim-01-7\",\"revision\":2,\"phase\":\"CONFIRMED\",\"event_type\":\"LAMP_ON\",\"severity\":\"INFO\",\"started_at\":\"2026-12-22T17:29:00+08:00\",\"recovered_at\":null,\"action\":\"GREEN_ON\",\"basis\":\"FIELD + LDR_A\",\"limitations\":\"ADC_ONLY\",\"command_id\":null,\"notification_status\":\"UNSENT\",\"kind\":\"event\",\"normal_source\":\"FIELD\",\"calibration_source\":\"CWA\"}",
+    "payloadType": "json",
+    "once": false,
+    "repeat": "",
+    "x": 110,
+    "y": 120,
+    "wires": [
+      [
+        "a124000000000002"
+      ]
+    ]
+  },
+  {
+    "id": "a124000000000002",
+    "type": "function",
+    "z": "a124000000000000",
+    "name": "測試路由",
+    "func": "const m=msg.payload;\nif(msg.topic!==\"guava/sim/esp01/event\" || !m || m.schema_version!==\"1.1\" ||\n m.device_id!==\"esp01\" || m.data_source!==\"simulation\" || m.kind!==\"event\") return null;\nreturn msg;",
+    "outputs": 1,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 120,
+    "wires": [
+      [
+        "a124000000000005"
+      ]
+    ]
+  },
+  {
+    "id": "a124000000000005",
+    "type": "subflow:a124000000000003",
+    "z": "a124000000000000",
+    "name": "",
+    "x": 550,
+    "y": 120,
+    "wires": [
+      [
+        "a124000000000006"
+      ]
+    ]
+  },
+  {
+    "id": "a124000000000006",
+    "type": "debug",
+    "z": "a124000000000000",
+    "name": "模擬結果",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 780,
+    "y": 120,
+    "wires": []
+  }
+]

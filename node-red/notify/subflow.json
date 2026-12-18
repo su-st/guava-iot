@@ -1,0 +1,50 @@
+[
+  {
+    "id": "a124000000000003",
+    "type": "subflow",
+    "name": "D 模擬通知",
+    "info": "只接受模擬事件，無 HTTP 節點",
+    "in": [
+      {
+        "x": 50,
+        "y": 120,
+        "wires": [
+          {
+            "id": "a124000000000004"
+          }
+        ]
+      }
+    ],
+    "out": [
+      {
+        "x": 480,
+        "y": 120,
+        "wires": [
+          {
+            "id": "a124000000000004",
+            "port": 0
+          }
+        ]
+      }
+    ],
+    "env": [],
+    "meta": {},
+    "color": "#DDAA99"
+  },
+  {
+    "id": "a124000000000004",
+    "type": "function",
+    "z": "a124000000000003",
+    "name": "依事件與階段去重",
+    "func": "const m=msg.payload;\nif (!m || m.data_source!==\"simulation\" || m.kind!==\"event\" || !m.event_id ||\n ![\"CONFIRMED\",\"DEGRADED\",\"FAILED\",\"RECOVERED\"].includes(m.phase)) return null;\nconst key=JSON.stringify([m.device_id,m.event_id,m.phase,\"mock\"]);\nconst sent=context.get(\"sent\")||[];\nif(sent.includes(key)) return null;\ncontext.set(\"sent\",sent.concat(key));\nmsg.payload={status:\"MOCK_ONLY\",key,reason:m.decision_reason,strategy:m.control_strategy,\n feedback:m.lamp_feedback,limits:m.limitations,source:m.normal_source};\nreturn msg;",
+    "outputs": 1,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 240,
+    "y": 120,
+    "wires": [
+      []
+    ]
+  }
+]
