@@ -154,7 +154,7 @@ class TestDaily(unittest.TestCase):
             self.build()
 
     def test_observations_not_ignored(self):
-        with self.assertRaises(NotImplementedError):
+        with self.assertRaises(ValueError):
             calculate(
                 self.site,
                 self.payload,
