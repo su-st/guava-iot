@@ -13,5 +13,8 @@
   "cutoff": null,
   "sunrise_margin_s": null,
   "clock_ttl_s": null,
+  "clock_max_jump_s": null,
+  "clock_min_epoch_s": null,
+  "clock_max_epoch_s": null,
   "recovery_samples": null
 }

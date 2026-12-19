@@ -20,6 +20,7 @@ struct Input {
     Window field, cwa;
     SampleFrame frame;
     Command cmd;
+    int64_t settings_version=0;
 };
 struct Policy {
     float low, high;
@@ -38,6 +39,7 @@ struct State {
     int64_t suspect_since=-1;
     Health effective=Health::Missing;
     bool low_confirmed=false, high_confirmed=false;
+    int64_t settings_version=0;
     void resetLight() {
         dark_since_ms=bright_since_ms=-1;
         low_confirmed=high_confirmed=false;
@@ -74,13 +76,11 @@ struct Decision {
     const char* normal_source;
     unsigned opened, cleared;
 };
-struct Candidate { bool available=false; int64_t predicted=0; };
-// TODO D 只讀影子分析，無致動通道
-struct Candidates {
-    virtual Candidate s1(const Input&) const = 0;
-    virtual Candidate s2(const Input&) const = 0;
-};
 inline Decision step(State& s, const Input& i, const Policy& p) {
+    if (i.settings_version!=s.settings_version) {
+        s.resetLight();
+        s.settings_version=i.settings_version;
+    }
     bool field=i.field.usable(i.now), official=i.cwa.usable(i.now);
     const Window& normal=field ? i.field : i.cwa;
     auto health=i.frame.ambient.health;
