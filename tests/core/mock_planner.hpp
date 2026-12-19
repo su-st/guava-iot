@@ -88,8 +88,12 @@ inline bool parse(Snapshot& s) {
         std::cin>>d.start>>d.field.rise>>d.field.set>>d.cwa.rise>>d.cwa.set;
     auto& t=s.settings;
     auto& f=t.forecast;
-    return bool(std::cin>>t.minimum>>t.low>>t.high>>t.maximum>>t.inverted
-                >>f.target>>f.frozen>>f.dark>>f.ready>>f.s1>>f.offset_min>>f.field);
+    int source;
+    if (!(std::cin>>t.minimum>>t.low>>t.high>>t.maximum>>t.inverted
+                >>f.target>>f.frozen>>f.dark>>f.ready>>f.s1>>f.offset_min>>source) ||
+        source<0 || source>2) return false;
+    f.source=static_cast<NormalSource>(source);
+    return true;
 }
 }
 
@@ -154,7 +158,7 @@ inline int runPlanner(const std::string& folder,bool mqtt=false) {
         if (d.on!=before && !hw.requestLamp(d.on,++id)) return 3;
         const auto& state=monitor.state();
         auto stop=state.night_day==(plan.night+28800)/86400 ? state.hard_stop : 0;
-        auto pair=shadows.evaluate(i,plan,policy,b,injected,before,stop);
+        auto pair=shadows.evaluate(i,plan,policy,b,mqtt ? state.ambient_failed : injected,before,stop);
         std::cout<<now<<' '<<accepted<<' '<<planner.version()<<' '<<plan.settings_version
                  <<' '<<plan.night<<' '<<plan.stop()<<' '<<plan.settings.low
                  <<' '<<hw.requested<<' '<<hw.calls<<' '<<d.strategy<<' '<<d.normal_source

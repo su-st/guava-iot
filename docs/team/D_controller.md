@@ -116,3 +116,24 @@ $env:GUAVA_WSL = "1"
 - **輸出**　子流程輸出 msg.payload，status 固定 MOCK_ONLY，包含 event_id、phase、level、retry_key、created、attempts、outcome、text 等。created 與 attempts.at 使用模擬主機的 Unix 毫秒，event_time 來自原始事件。API_ACCEPTED 僅代表假接收器受理，FAILED 與 UNKNOWN 分別代表失敗與結果不明。無推播時不輸出，待送與 SUPERSEDED 可在節點 context 的 ledger 查核。
 - **重試**　依 [LINE 推播格式](https://developers.line.biz/en/reference/messaging-api/#send-push-message) 組裝請求並使用 [相同的重試鍵](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)。送前登記 UUID 與內文，逾時或 5xx 在模擬中等待 1、2 秒，總計最多三次，24 小時後不重試。200 或同鍵已受理的 409 結束，其他 4xx 留查。
 - **限制**　Node-RED 預設 context 僅在記憶體，測試可序列化還原狀態，未驗證實際斷電持久化。TODO D 與 C 以通知唯一鍵、已驗證事件和嘗試紀錄接入 SQLite 交易，驗證重啟不重送、落盤失敗不推播。正式 HTTPS、白名單與手機收訊須另經核准，T28 仍需手機證據。
+
+## 第三階段 P1 修正與交接
+
+以 663a014 為基準。342fd1d 先加入 11 項回歸測試，原版出現 10 項斷言失敗及 1 項節點初始化斷言引發的子程序錯誤。後續補測失時停控、傳輸失敗與重連、策略轉停控及心跳亂序。涵蓋 R3～R7 與通知深化，重點為 T03～05、T07～12、T15～16、T22、T24、T28 的模擬部分。
+
+|項目|桌面行為與交接|
+|---|---|
+|D05|動作確認引用原指令、目標、模式、策略與原因，光學回饋取本輪。遙測維持最新目標。停控時無法合法表達的開燈確認留待對帳。|
+|D06|空快取和版本 0 分開，首包 0 可安裝、還原及回報，拒絕同版覆寫。轉接限制仍依第三批說明。|
+|D07|正常預測必須匹配 FIELD 或 CWA，NONE 不產生預測。S2 分歧跨時間、日照缺口及改版保留至故障段結束。MQTT 使用核心判定的故障段，B 映射未驗證時顯示不可用原因，只有 S0 能接管備援。|
+|D08|以裝置 seq 呼叫 puback 或 publish_failed。失敗、同命令索取及模擬逾時（預設 10 秒）可重交原封包，不延長租期。重連補未結事件，能合法升版時維持原 ID 及起點，原包重送須依事件版本去重。reconnectSimulation 由呼叫端注入新串流與上下線回呼，訂閱成功才上線，失敗以 1～30 秒基準加抖動重試。程序重啟後歷史與 boot 隔離仍待實板驗收。|
+|D09|同一環境光告警切換策略時提高 revision，MQTT phase 維持 DEGRADED。僅通知表的 phase 以 DEGRADED@修訂號區分切換，mqtt_phase 保存線上值。C 可沿用 event_id、phase、recipient_alias 唯一鍵。|
+|D10|C 應另轉交已驗證、同裝置與同次開機的 guava/sim/esp01/status，保留 msg.retain 布林值。僅明示 false 的較新有效線上心跳可對帳。缺歷史時間另列待對帳，不發假恢復。節點初始化讀取已還原的 ledger，依原到期時間續送 PENDING，保留 UUID、內容與次數。預設記憶體 context 不耐斷電。|
+
+重新編譯 runner 後沿用上方環境變數，執行下列指令。省略 `-p test_p1.py` 可跑所有核心測試。通知端只重建隔離匯出，不覆寫 C 的流程。
+
+```powershell
+node node-red/notify/build.cjs
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_p1.py -v
+node --test tests/core/line.test.cjs
+```

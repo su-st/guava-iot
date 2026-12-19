@@ -17,6 +17,24 @@ const empty=()=>({incidents:{},jobs:{}});
 const add=(s,m=fault,route=topic)=>register(s,route,m,cfg,randomUUID,0);
 const text=j=>JSON.parse(j.body).messages[0].text;
 
+test('失時案件只以同次開機的較新即時狀態對帳，保留待查證據',()=>{
+    const s=empty();
+    const {job}=add(s,{...fault,seq:5,event_type:'TIME_FAULT',phase:'FAILED',
+        time_valid:false,timestamp:null,started_at:null,control_strategy:'BLOCKED',lamp_command:'OFF'});
+    const update=(patch,retain=false)=>register(s,'guava/sim/esp01/status',
+        {...require('../../contracts/v1/examples/valid/status.json'),seq:6,...patch},cfg,randomUUID,0,retain);
+    update({},true);
+    for (const patch of [{seq:4},{online:false},{boot_id:'old'},{time_valid:false}]) update(patch);
+    assert.equal(s.status,undefined);
+    update({active_event_ids:['a']});
+    update({seq:5});
+    assert.equal(job.outcome,'PENDING');
+    update({seq:7});
+    assert.equal(job.outcome,'SUPERSEDED');
+    assert.equal(s.incidents[job.incident].unresolved,true);
+    assert.equal(Object.keys(s.jobs).length,1);
+});
+
 test('拒絕非模擬來源、錯誤路由、不同開機及不可信恢復',()=>{
     const s=empty();
     for(const bad of [{data_source:'measured'},{data_source:'replay'},{site_id:'other'},

@@ -3,21 +3,30 @@ const {register} = require('./policy.cjs');
 const {requestFor,mockLine,attempt} = require('./line.cjs');
 const cfg = require('../../config/simulation.json');
 const delays = [1000,2000]; // 只供模擬
+function readLedger(context) {
+    return JSON.parse(JSON.stringify(context.get('ledger') || {incidents:{},jobs:{}}));
+}
 function execute(msg,context,node,RED,cfg,delays,responses) {
     const uuid = () => {
         const hex=(RED.util.generateId()+RED.util.generateId()).toLowerCase();
         return [hex.slice(0,8),hex.slice(8,12),'4'+hex.slice(13,16),
             (8+(parseInt(hex[16],16)%4)).toString(16)+hex.slice(17,20),hex.slice(20)].join('-');
     };
-    const read = () => JSON.parse(JSON.stringify(context.get('ledger') || {incidents:{},jobs:{}}));
-    const state=read();
-    const {job}=register(state,msg.topic,msg.payload,cfg,uuid,Date.now());
+    const state=readLedger(context);
+    const {job}=register(state,msg.topic,msg.payload,cfg,uuid,Date.now(),msg.retain);
     context.set('ledger',state);
-    if (!job) return;
+    if (job) dispatch(job.key,context,node,delays,responses);
+}
+function resume(context,node,delays,responses) {
+    for (const job of Object.values(readLedger(context).jobs)) {
+        if (job.outcome==='PENDING') dispatch(job.key,context,node,delays,responses);
+    }
+}
+function dispatch(key,context,node,delays,responses) {
     const receiver=mockLine(responses);
     function run() {
-        const latest=read();
-        const item=latest.jobs[job.key];
+        const latest=readLedger(context);
+        const item=latest.jobs[key];
         if (!item || item.outcome!=='PENDING') return;
         attempt(item,Date.now(),receiver,()=>context.set('ledger',latest),delays);
         if (item.outcome==='PENDING') {
@@ -34,11 +43,13 @@ function execute(msg,context,node,RED,cfg,delays,responses) {
 function build(responses=[]) {
     const nodes=structuredClone(require('./subflow.json'));
     nodes[0].name='D 智慧通知（僅模擬）';
-    nodes[0].info='只接已驗證的 simulation 事件，使用假接收器，無 HTTP 連線。';
+    nodes[0].info='只接已驗證的 simulation 事件與即時狀態，使用假接收器，無 HTTP 連線。';
     nodes[1].name='分級、去重、追蹤恢復及 LINE 模擬';
-    const functions=[register,requestFor,mockLine,attempt,execute].map(f=>f.toString());
+    const functions=[register,requestFor,mockLine,attempt,readLedger,dispatch,execute].map(f=>f.toString());
     const args = [cfg,delays,responses].map(x=>JSON.stringify(x)).join(',');
     nodes[1].func=functions.join('\n')+'\nexecute(msg,context,node,RED,'+args+');\nreturn null;';
+    nodes[1].initialize=[requestFor,mockLine,attempt,readLedger,dispatch,resume]
+        .map(f=>f.toString()).join('\n')+'\nresume(context,node,'+JSON.stringify(delays)+','+JSON.stringify(responses)+');';
     return nodes;
 }
 if (require.main === module) {

@@ -1,13 +1,35 @@
 'use strict';
 
-// 只處理上游已依 MQTT v1.1 驗證的事件。此函式也會嵌入 Node-RED Function。
-function register(state, topic, m, cfg, uuid, now) {
+// 只處理上游已依 MQTT v1.1 驗證的事件及即時狀態。此函式也會嵌入 Node-RED Function。
+function register(state, topic, m, cfg, uuid, now, retained=true) {
     const skip = reason => ({reason});
     if (!m || cfg.data_source !== 'simulation' || m.data_source !== 'simulation' ||
-        topic !== 'guava/sim/'+cfg.device_id+'/event' || m.kind !== 'event' ||
+        topic !== 'guava/sim/'+cfg.device_id+'/'+m.kind ||
         m.schema_version !== '1.1' || m.device_id !== cfg.device_id ||
-        m.site_id !== cfg.site_id || m.boot_id !== cfg.device_boot ||
-        m.notification_status !== 'UNSENT') return skip('ISOLATION');
+        m.site_id !== cfg.site_id || m.boot_id !== cfg.device_boot) return skip('ISOLATION');
+    const cancel = incident => {
+        for (const old of Object.values(state.jobs)) {
+            if (old.incident === incident && old.outcome === 'PENDING') old.outcome='SUPERSEDED';
+        }
+    };
+    if (m.kind === 'status') {
+        // 只以同一開機的新鮮即時快照對帳。缺歷史時間的案件不補造恢復。
+        if (retained !== false || m.online !== true || m.time_valid !== true ||
+            !Number.isFinite(Date.parse(m.timestamp)) || !Number.isSafeInteger(m.seq) ||
+            m.seq <= (state.status?.seq ?? -1) || m.seq <= (state.lastEventSeq ?? -1) ||
+            !Array.isArray(m.active_event_ids) ||
+            !m.active_event_ids.every(id=>typeof id==='string' && id)) return skip('STALE');
+        state.status={seq:m.seq,active:m.active_event_ids};
+        for (const [key,item] of Object.entries(state.incidents)) {
+            if (item.closed || item.seq >= m.seq || (item.start !== null && m.error!=='RECONCILE') ||
+                item.boot !== m.boot_id || state.status.active.includes(item.id)) continue;
+            item.unresolved=true;
+            item.closed=true;
+            cancel(key);
+        }
+        return skip('RECONCILE');
+    }
+    if (m.kind !== 'event' || m.notification_status !== 'UNSENT') return skip('ISOLATION');
     const fault = {
         AMBIENT_FAULT: ['環境光照感測異常','檢查環境光敏電阻與接線'],
         CWA_FAULT: ['官方日照資料不可用','核對官方資料與有效期限'],
@@ -45,16 +67,29 @@ function register(state, topic, m, cfg, uuid, now) {
     if (type === 'AMBIENT_FAULT' && m.ambient_health === 'SUSPECT' && !recovered)
         return skip('SUSPECT');
     const mode = m.mode+'/'+m.control_strategy;
+    state.lastEventSeq=Math.max(state.lastEventSeq ?? -1,m.seq);
     const closed = recovered || (lamp && phase !== 'REQUESTED');
-    state.incidents[incident] = {type,rev,phase,closed,start:m.started_at,
+    const switched = type==='AMBIENT_FAULT' && phase==='DEGRADED' && previous &&
+        previous.strategy !== m.control_strategy;
+    const unresolved = !closed && m.started_at===null && state.status?.seq>m.seq &&
+        !state.status.active.includes(id);
+    state.incidents[incident] = {type,rev,phase,closed:closed || unresolved,start:m.started_at,
+        id,seq:m.seq,boot:m.boot_id,strategy:m.control_strategy,unresolved,
         origin:previous?.origin ?? mode, reason:previous?.reason ?? m.decision_reason};
+    if (unresolved) {
+        cancel(incident);
+        return skip('RECONCILE');
+    }
     // 先收到解除快照時保留終態，較晚抵達的舊警報只供對帳。
     if (recovered && !previous) return skip('RECONCILE');
     if (phase === 'REQUESTED') return skip('WAIT_FEEDBACK');
     if (lamp && phase === 'FAILED' && m.decision_reason === 'SUPERSEDED') return skip('SUPERSEDED');
 
     const alias = 'mock';
-    const key = JSON.stringify([m.device_id,id,phase,alias]);
+    // 僅通知表以修訂區分策略轉換。MQTT 仍使用原階段。
+    const noticePhase = switched ? 'DEGRADED@'+rev : phase;
+    const key = JSON.stringify([m.device_id,id,noticePhase,alias]);
+    if (previous && phase===previous.phase && !switched) return skip('DUPLICATE');
     if (state.jobs[key]) return skip('DUPLICATE');
     // Monitor 同輪依序產生動作逾時和保護鎖事件。保留兩筆事件，只推一次。
     const last = state.lampFailure;
@@ -73,7 +108,7 @@ function register(state, topic, m, cfg, uuid, now) {
     }
     const level = recovered ? 'RECOVERY' : lamp && phase === 'CONFIRMED' ? 'INFO' :
         phase === 'FAILED' || ['LAMP_FAULT','TIME_FAULT','SCHEDULE_FAULT'].includes(type) ||
-        m.severity === 'CRITICAL' ? 'CRITICAL' : 'WARNING';
+        m.severity === 'CRITICAL' || (type==='AMBIENT_FAULT' && m.control_strategy==='BLOCKED') ? 'CRITICAL' : 'WARNING';
     const label = {INFO:'資訊',WARNING:'警告',CRITICAL:'需處理',RECOVERY:'恢復'}[level];
     const action = type === 'LAMP_ON' ? '開燈' : '關燈';
     const title = lamp ? (phase === 'CONFIRMED' ? action+'已由光學回饋確認' : action+'未獲確認') :
@@ -86,29 +121,33 @@ function register(state, topic, m, cfg, uuid, now) {
         '【模擬・'+label+'】'+title,
         m.site_id+'／'+m.device_id+'　事件 '+id+' #'+rev,
         m.time_valid ? '事件時間 '+m.timestamp+'（已校時）' : '時間無效，待核對',
-        '原因 '+(lamp && previous ? previous.reason+' → ' : '')+m.decision_reason+'，處置 '+m.action,
+        '原因 '+(lamp && previous && !m.decision_reason.startsWith(previous.reason+'/') ? previous.reason+' → ' : '')+m.decision_reason+'，處置 '+m.action,
         '實際模式 '+mode+'，依據 '+m.basis+'，正常來源 '+m.normal_source,
         '環境光 '+m.ambient_health+'，排程'+(m.schedule_valid?'有效':'無效'),
         '目前燈具命令 '+m.lamp_command+'，光學回饋 '+m.lamp_feedback,
         '候選預估（未致動） S1 '+candidate(m.candidate_s1)+'、S2 '+candidate(m.candidate_s2),
         '限制 '+m.limitations
     ];
+    if (switched) lines.push('策略切換 '+previous.strategy+' → '+m.control_strategy);
     if (m.control_strategy === 'S0') lines.push('採用氣象署 S0 時間備援，無法排除燈具故障');
     if (lamp && phase === 'FAILED' && m.control_strategy === 'BLOCKED')
         lines.push('已停止開燈，請先檢查燈具回饋與安全鎖');
     if (recovered) {
         const seconds = (Date.parse(m.recovered_at)-Date.parse(m.started_at))/1000;
-        const open = Object.values(state.incidents).filter(x => !x.closed && x.phase !== 'REQUESTED');
+        // 其他事件已可信不代表失時案件已解除。缺即時狀態時只列待對帳。
+        const uncertain = x => x.unresolved || (!x.closed && x.start===null &&
+            !(state.status?.seq>x.seq && state.status.active.includes(x.id)));
+        const open = Object.values(state.incidents).filter(x => !x.closed && !uncertain(x) && x.phase !== 'REQUESTED');
+        const pending=Object.values(state.incidents).filter(uncertain);
+        if (pending.length) lines.push('待對帳（缺歷史時間） '+pending.map(x=>fault[x.type]?.[0] ?? x.type).join('、'));
         lines.push('起訖 '+m.started_at+' → '+m.recovered_at+'，持續 '+seconds+' 秒',
             '前後模式 '+previous.origin+' → '+mode,
             '其餘未解除項目 '+(open.map(x=>fault[x.type][0]).join('、') || '無'));
     }
     lines.push('建議 '+advice);
     // 新階段先取消仍排隊的舊通知，避免解除後送出舊警告。
-    for (const old of Object.values(state.jobs)) {
-        if (old.incident === incident && old.outcome === 'PENDING') old.outcome='SUPERSEDED';
-    }
-    const job = {key,incident,event_id:id,phase,level,recipient_alias:alias,created:now,
+    cancel(incident);
+    const job = {key,incident,event_id:id,phase:noticePhase,mqtt_phase:phase,level,recipient_alias:alias,created:now,
         event_type:type,revision:rev,event_time:m.timestamp,command_id:m.command_id,
         reason:m.decision_reason,strategy:m.control_strategy,feedback:m.lamp_feedback,
         limits:m.limitations,source:m.normal_source,

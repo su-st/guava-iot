@@ -16,9 +16,14 @@ struct Reference {
 };
 class Shadows {
     int64_t night_=0, start_=-1, last_=-1, first_=0, second_=0, version_=0;
-    bool already_lit_=false, diverged_=false;
+    bool segment_=false, already_lit_=false, diverged_=false;
+    // 資料中斷只清計時，已受燈光影響的同段樣本不可重新採信。
+    void clearWindow() {
+        night_=version_=first_=second_=0;
+        start_=last_=-1;
+    }
     Comparison reset(const char* decision,const char* reason) {
-        *this=Shadows{};
+        clearWindow();
         Candidate result{false,decision,0,reason};
         return {result,result};
     }
@@ -27,17 +32,23 @@ public:
     Comparison evaluate(const Input& i,const Plan& p,const Policy& policy,
                         const Reference& b,bool injected,bool lamp_commanded,
                         int64_t hard_stop=0) {
-        if (!injected) return reset("UNKNOWN","NOT_INJECTED");
+        if (!injected) {
+            *this=Shadows{};
+            return reset("UNKNOWN","NOT_INJECTED");
+        }
+        const bool lit=lamp_commanded || i.frame.feedback==Feedback::On;
+        if (!segment_) already_lit_=lit;
+        segment_=true;
+        diverged_|=lit;
         if (!i.clock || !p.cwa.usable(i.now)) return reset("UNKNOWN","NO_TIME_OR_CWA");
         if (night_!=p.night || version_!=p.settings_version) {
-            *this=Shadows{};
+            clearWindow();
             night_=p.night;
             version_=p.settings_version;
-            already_lit_=lamp_commanded || i.frame.feedback==Feedback::On;
         }
         const auto stop=hard_stop ? std::min(p.stop(),hard_stop) : p.stop();
         if (i.now>=stop) {
-            *this=Shadows{};
+            clearWindow();
             Candidate off{true,"OFF",stop,"CUTOFF"};
             return {off,off};
         }
@@ -59,7 +70,6 @@ public:
         const auto& sample=b.mapped;
         const auto ms=sample.sampled_ms;
         const auto gap=int64_t(policy.gap)*1000;
-        if (lamp_commanded || i.frame.feedback==Feedback::On) diverged_=true;
         if (diverged_ || i.frame.feedback!=Feedback::Off || !b.verified ||
             !b.synchronous || !b.clean || sample.health!=Health::Valid ||
             !std::isfinite(sample.value) || sample.value<p.settings.minimum ||

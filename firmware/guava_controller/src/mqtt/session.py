@@ -32,7 +32,7 @@ def unique(entries):
 
 
 class Session:
-    def __init__(self, cfg=SIM, capacity=8192):
+    def __init__(self, cfg=SIM, capacity=8192, retry_s=10):
         require(cfg["data_source"] == "simulation", "isolation")
         self.rx = Receiver(dict(cfg))
         self.cfg = self.rx.cfg
@@ -42,7 +42,9 @@ class Session:
         self.active = {}
         self.unresolved = set()
         self.pending = {}
-        self.sent = set()
+        require(retry_s > 0, "retry")
+        self.retry_s = retry_s
+        self.sent = {}
         self.online = False
         self.error = None
         self.losses = 0
@@ -77,10 +79,15 @@ class Session:
             self.losses += 1
             return
         self.pending[msg["seq"]] = packet
+        # 同一指令索取原回覆時，沿用原序號和內容，再次交給傳輸層。
+        self.sent.pop(msg["seq"], None)
+
+    def publish_failed(self, seq):
+        self.sent.pop(seq, None)
 
     def puback(self, seq):
         if seq in self.sent:
-            self.sent.remove(seq)
+            del self.sent[seq]
             self.pending.pop(seq)
 
     def disconnect(self):
@@ -133,6 +140,7 @@ class Session:
     def prepare(self, now, online, packet):
         self.now = now
         self.command = self.schedule = self.rejection = self.error = None
+        self.reconnected = online and not self.online
         if not online:
             self.disconnect()
         self.online = online
@@ -157,10 +165,19 @@ class Session:
                 self.error = "SCHEDULE_REJECTED"
         state = dict(mode="MANUAL" if s.manual else "AUTO", lamp_command="ON" if s.on else "OFF",
                      lamp_feedback=FEEDBACK[s.feedback])
-        common = dict(schedule_version=s.version or None, schedule_valid=not bool(s.faults & 32))
+        common = dict(schedule_version=s.version if s.version >= 0 else None, schedule_valid=not bool(s.faults & 32))
+
+        def candidate(available, decision, at, reason):
+            if reason == "NOT_INJECTED":
+                return None
+            return dict(available=bool(available), decision=decision, at=iso(at), reason=reason)
+
         detail = dict(**common, **state, config_version=self.config.get(s.frozen, "UNAVAILABLE"),
                       normal_source=s.source, calibration_source="CWA", control_strategy=s.strategy,
-                      ambient_health=HEALTH[s.health], candidate_s1=None, candidate_s2=None)
+                      ambient_health=HEALTH[s.health], candidate_s1=candidate(s.a1,s.s1,s.t1,s.why1),
+                      candidate_s2=candidate(s.a2,s.s2,s.t2,s.why2))
+        action = dict(action=s.strategy, basis="CWA" if s.strategy=="S0" else s.source)
+        existing = set(self.active)
         key = None
         if self.rejection:
             rejected, why = self.rejection
@@ -178,21 +195,32 @@ class Session:
             self.enqueue(ack)
         for serial, start, kind, phase, severity, reason, revision in changes:
             eid = f"{self.cfg['device_id']}-{self.cfg['device_boot']}-{serial}"
-            linked = self.active.get(eid)
-            if phase == "REQUESTED" and s.admitted:
-                linked = key
-            if revision == 1:
-                self.active[eid] = linked
-            else:
-                self.active.pop(eid, None)
-            event = self.message("event", **detail, event_id=eid, revision=revision, phase=phase,
+            previous = self.active.pop(eid, None)
+            linked = key if phase=="REQUESTED" and s.admitted else None
+            context = {**detail, **action}
+            if previous:
+                linked = previous["command_id"]
+                revision = previous["revision"] + 1
+                if phase=="CONFIRMED" and kind=="LAMP_ON" and (not self.now or s.strategy=="BLOCKED"):
+                    # 停控時不能送出與 OFF 相矛盾的 ON 確認，保留對帳缺口。
+                    self.unresolved.add(eid)
+                    continue
+                # 同輪反向操作時，確認的是原動作，只有光學回饋取自本輪。
+                if phase=="CONFIRMED" and self.now and s.strategy!="BLOCKED":
+                    context = {k:previous[k] for k in context}
+                    context["lamp_feedback"] = state["lamp_feedback"]
+                    reason = previous["decision_reason"] + "/OPTICAL_MATCH"
+            event = self.message("event", **context, event_id=eid, revision=revision, phase=phase,
                 event_type=kind, severity=severity, started_at=iso(start), decision_reason=reason,
-                recovered_at=iso(self.now) if phase=="RECOVERED" else None, action=s.strategy,
-                basis="CWA" if s.strategy=="S0" else s.source, limitations="MOCK_ONLY",
+                recovered_at=iso(self.now) if phase=="RECOVERED" else None, limitations="MOCK_ONLY",
                 command_id=linked, notification_status="UNSENT")
+            if revision == 1:
+                self.active[eid] = event
             self.enqueue(event)
             if linked and phase=="FAILED":
-                original, _ = self.commands[linked]
+                original, prior = self.commands[linked]
+                self.sent.pop(prior["seq"], None)
+                self.pending.pop(prior["seq"], None)
                 failed = self.message("ack", **state, command_id=linked, result="FAILED", reason=reason)
                 self.commands[linked] = original, failed
                 self.enqueue(failed)
@@ -201,6 +229,27 @@ class Session:
             if int(eid.rsplit("-",1)[1]) not in s.open_ids:
                 self.unresolved.add(eid)
                 del self.active[eid]
+                continue
+            old = self.active[eid]
+            if eid not in existing:
+                continue
+            switched = old["event_type"]=="AMBIENT_FAULT" and old["control_strategy"]!=s.strategy
+            resync = self.reconnected and old["seq"] not in self.pending
+            if not (switched or resync):
+                continue
+            # REQUESTED 只能是第一版。沒有可信起點時亦不能補造新起點。
+            if old["phase"]=="REQUESTED" or (self.now and
+                    (not old["started_at"] or epoch(old["started_at"]) > self.now)):
+                if resync:
+                    self.enqueue(old)
+                continue
+            event = self.message("event", **detail, **action, event_id=eid,
+                revision=old["revision"]+1, phase=old["phase"], event_type=old["event_type"],
+                severity=old["severity"], started_at=old["started_at"], recovered_at=None,
+                decision_reason="STRATEGY_CHANGED" if switched else old["decision_reason"],
+                limitations=old["limitations"], command_id=old["command_id"], notification_status="UNSENT")
+            self.active[eid] = event
+            self.enqueue(event)
         if not self.online:
             return []
         source = ("NTP" if sync else "HOLDOVER") if self.now else "UNKNOWN"
@@ -215,8 +264,11 @@ class Session:
             soil_raw=None, soil_relative_pct=None, temperature_c=None, humidity_pct=None,
             channel_age_ms=dict(ambient=0 if ambient is not None else None, lamp=0, soil=None, dht=None),
             channel_health=dict(lamp="VALID", soil="MISSING", dht="MISSING"))
-        batch = [p for seq,p in self.pending.items() if seq not in self.sent]
-        self.sent.update(self.pending)
+        batch = []
+        for seq, packet in self.pending.items():
+            if seq not in self.sent or mono-self.sent[seq] >= self.retry_s:
+                batch.append(packet)
+                self.sent[seq] = mono
         return batch + [self.packet(status), self.packet(telemetry)]
 
     def cycle(self, runner, mono, packet=None, *, sync=0, online=True, lit=False,
@@ -226,12 +278,12 @@ class Session:
             print(*tokens, file=runner.stdin, flush=True)
 
         def parse(line):
-            return [int(v) if v.isdecimal() else v for v in line.split()]
+            return [int(v) if v.removeprefix("-").isdecimal() else v for v in line.split()]
 
         write(mono, sync, int(online))
         now = int(runner.stdout.readline())
         cmd, data = self.prepare(now, online, packet)
-        # 未注入候選故障，不提供任何虛構的 B 映射驗證。
+        # 由核心故障段觸發候選比較，未驗證的 B 映射維持停用。
         write(*cmd, int(bool(data)), int(failed), 0, int(lit), ambient, lamp, 0, 0, 0, *data)
         result, *events = runner.stdout.readline().strip().split("|")
         names = ("now accepted version frozen night stop low on calls strategy source faults ready "

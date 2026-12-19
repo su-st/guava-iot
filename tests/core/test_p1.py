@@ -45,6 +45,16 @@ class Integration(unittest.TestCase):
         self.assertEqual(pairs[-1]["command_id"],"c9")
         self.assertEqual(len([j for j in notices(pairs*2) if j["level"]=="INFO"]),2)
 
+    def test_d05_clock_loss(self):
+        d=self.fixture()
+        d.start()
+        d.tick(1,m.command())
+        d.tick(2,sync=p.EPOCH+100,lit=True)
+        self.assertEqual(d.state.strategy,"BLOCKED")
+        self.assertEqual([e["phase"] for e in events(d,"LAMP_ON")],["REQUESTED"])
+        self.assertTrue(d.session.unresolved)
+        self.assertEqual(d.messages[-1]["lamp_command"],"OFF")
+
     def test_d06_zero(self):
         d = self.fixture()
         d.tick(0)
@@ -157,7 +167,38 @@ class Integration(unittest.TestCase):
         text=json.loads(job["body"])["messages"][0]["text"]
         self.assertIn("其餘未解除項目 無",text)
         self.assertIn("待對帳",text)
+        no_status=next(j for j in notices(events(d)) if j["phase"]=="RECOVERED")
+        self.assertIn("待對帳",no_status["body"])
+        self.assertNotIn("其餘未解除項目 時間失效",no_status["body"])
         self.assertFalse(any(e["phase"]=="RECOVERED" for e in events(d,"TIME_FAULT")))
+
+    def test_d08_transport(self):
+        subprocess.run(["node","tests/core/reconnect.cjs"],check=True,timeout=10)
+
+    def test_d08_retry(self):
+        d=self.fixture()
+        d.start()
+        ack,=d.tick(1,m.command(),confirm=False)
+        d.session.publish_failed(ack["seq"])
+        self.assertEqual(d.tick(2,lit=True,confirm=False),[ack])
+        self.assertFalse(d.tick(3,lit=True,confirm=False))
+        self.assertEqual(d.tick(2+d.session.retry_s,lit=True),[ack])
+        self.assertEqual(d.state.calls,2)
+
+    def test_d09_blocked(self):
+        d=self.fixture()
+        d.start()
+        d.tick(1,failed=True)
+        d.tick(2,failed=True,lit=True)
+        update=p.schedule(4)
+        update["days"][2].update(cwa_valid=False,cwa_source=None,cwa_sunset=None,
+                                 cwa_sunrise=None,rise_diff_min=None,set_diff_min=None)
+        d.tick(3,m.incoming(update),failed=True,lit=True)
+        d.tick(4,failed=True)
+        rows=events(d,"AMBIENT_FAULT")
+        self.assertEqual([e["control_strategy"] for e in rows],["S0","BLOCKED"])
+        self.assertEqual([j["level"] for j in notices(rows[::-1]+rows)],["CRITICAL"])
+        self.assertEqual([j["level"] for j in notices(rows*2)],["WARNING","CRITICAL"])
 
     def test_d10_restart(self):
         subprocess.run(["node","tests/core/pending.cjs"],check=True,timeout=10)

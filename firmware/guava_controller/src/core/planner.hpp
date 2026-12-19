@@ -43,10 +43,11 @@ public:
 // 所有日期鍵為臺北零點的 UTC 秒，缺值在此內部介面以 0 表示。
 struct Solar { int64_t rise=0, set=0; };
 struct SolarDay { int64_t start=0; Solar field, cwa; };
+enum class NormalSource { None, Field, Cwa };
 struct Forecast {
     int64_t target=0, frozen=0, dark=0, ready=0, s1=0;
     double offset_min=0;
-    bool field=false;
+    NormalSource source=NormalSource::None;
 };
 struct Settings {
     float minimum=0, low=0, high=0, maximum=0;
@@ -70,7 +71,7 @@ struct NightPolicy {
 struct Plan {
     Window field, cwa;
     Settings settings;
-    int64_t version=0, settings_version=0, night=0;
+    int64_t version=-1, settings_version=-1, night=0;
     bool usable() const { return field.valid || cwa.valid; }
     int64_t stop() const {
         if (!field.valid) return cwa.cutoff;
@@ -82,7 +83,7 @@ struct Plan {
         if (!cwa.valid || f.target!=night || !f.frozen || f.frozen>cwa.sunset ||
             !f.dark || dark_s<=0 || !std::isfinite(f.offset_min) ||
             std::abs(double(f.dark-cwa.sunset)-60*f.offset_min)>0.001 ||
-            f.field!=field.valid) return 0;
+            f.source!=(field.valid ? NormalSource::Field : NormalSource::Cwa)) return 0;
         const auto expected=std::max(field.valid?field.sunset:cwa.sunset,f.dark+dark_s);
         return expected==f.ready && expected<stop() ? expected : 0;
     }
@@ -91,13 +92,14 @@ struct Plan {
 class Planner {
     CacheImage cache_{};
     NightPolicy rule_;
-    int64_t disk_version_=0;
+    bool loaded_=false;
+    int64_t disk_version_=-1;
     static bool validSolar(const Solar& s,int64_t day) {
         return (!s.rise && !s.set) ||
                (day<=s.rise && s.rise<s.set && s.set<day+86400);
     }
     static bool valid(const Snapshot& s,int64_t now) {
-        if (!now || s.version<=0 || s.updated<=0 || s.updated>s.sent ||
+        if (!now || s.version<0 || s.updated<=0 || s.updated>s.sent ||
             s.sent>now || now>=s.expires || taipeiStart(s.updated)!=s.days[1].start ||
             now<s.days[0].start || now>=s.days[2].start+86400) return false;
         const auto& t=s.settings;
@@ -121,10 +123,10 @@ class Planner {
     }
 public:
     explicit Planner(NightPolicy rule):rule_(rule) {}
-    int64_t version() const { return cache_.latest.version; }
+    int64_t version() const { return loaded_ ? cache_.latest.version : -1; }
     Plan select(int64_t now) const {
         const auto& s=cache_.latest;
-        if (!valid(s,now)) return {};
+        if (!loaded_ || !valid(s,now)) return {};
         const auto today=taipeiStart(now);
         for (int j=0;j<2;++j) {
             const auto& a=s.days[j];
@@ -151,12 +153,13 @@ public:
         disk_version_=saved.latest.version; // 已過期仍保留防倒版下限
         if (!valid(saved.latest,now) || saved.latest.version<=version()) return false;
         cache_=saved;
+        loaded_=true;
         return true;
     }
     template<class Store>
     bool install(const Snapshot& next,int64_t now,Store& store) {
         // 冷啟動即使先收到保留訊息，也不可把舊版本蓋回磁碟。
-        if (!version() && now) reload(store,now);
+        if (!loaded_ && now) reload(store,now);
         if (!valid(next,now) || next.version<=std::max(version(),disk_version_) ||
             next.updated<cache_.latest.updated || next.sent<cache_.latest.sent) return false;
         CacheImage staged{};
@@ -176,6 +179,7 @@ public:
         }
         if (!store.replaceVerified(staged)) return false;
         cache_=staged;
+        loaded_=true;
         disk_version_=next.version;
         return true;
     }
