@@ -177,14 +177,16 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
         s.on=false; // 回到自動時不可沿用手動開燈的狀態
         s.manual=Operation::None;
     }
-    if ((i.cmd.op==Operation::Off || (i.cmd.op==Operation::On && night && s.manual!=Operation::Off)) &&
+    // 手動 ON 只可覆寫明暗門檻。可疑時不新開或續租，確認失效後交回 S0。
+    if ((!night || failed) && s.manual==Operation::On) s.manual=Operation::None;
+    const bool allow_on=night && s.effective==Health::Valid && s.manual!=Operation::Off;
+    if ((i.cmd.op==Operation::Off || (i.cmd.op==Operation::On && allow_on)) &&
         i.now<i.cmd.expires && i.now<i.cmd.lease && i.cmd.lease-i.now<=p.max_lease) {
         s.manual=i.cmd.op;
         accepted=true;
         s.lease=i.cmd.lease;
         s.until=i.mono+(s.lease-i.now);
     }
-    if (!night && s.manual==Operation::On) s.manual=Operation::None;
     if (s.manual!=Operation::None) {
         s.resetLight();
         return finish(s.manual==Operation::On,"MANUAL");
