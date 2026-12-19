@@ -619,6 +619,32 @@
     "disabled": "false"
   },
   {
+    "id": "c200000000000055",
+    "type": "ui-page",
+    "name": "節能估算",
+    "ui": "c200000000000001",
+    "path": "/energy",
+    "icon": "leaf",
+    "layout": "grid",
+    "theme": "c200000000000002",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "6"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 6,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
     "id": "c200000000000054",
     "type": "ui-page",
     "name": "設備診斷",
@@ -639,7 +665,7 @@
         "cols": "12"
       }
     ],
-    "order": 6,
+    "order": 7,
     "className": "",
     "visible": "true",
     "disabled": "false"
@@ -803,6 +829,20 @@
     "type": "ui-group",
     "name": "系統元件",
     "page": "c200000000000054",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000068",
+    "type": "ui-group",
+    "name": "開燈時數與節能（T14）",
+    "page": "c200000000000055",
     "width": "12",
     "height": "1",
     "order": 1,
@@ -1233,6 +1273,97 @@
     "wires": [
       [
         "c200000000000077"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000078",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000068",
+    "page": "",
+    "ui": "",
+    "name": "節能估算",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"note info\" style=\"margin-bottom:12px\"><v-icon icon=\"mdi-information-outline\" size=\"18\"/>\n   <span>每夜固定比較 18:00 至次日 06:00（12 小時）。開燈時數只算燈旁回饋確認亮的時間；命令要求亮另列，不混算。\n   樣本間隔超過 {{ gapS }} 秒算失聯，回饋未知也不當關燈；有缺口的夜晚只列範圍，不給單一數字。</span></div>\n  <form class=\"qf\" @submit.prevent=\"run\">\n   <label>最後一夜（開始日期）<input type=\"date\" v-model=\"end\" required></label>\n   <label>天數<select v-model.number=\"days\"><option :value=\"1\">1 夜</option><option :value=\"7\">7 夜</option><option :value=\"14\">14 夜</option></select></label>\n   <label>{{ res && res.power_w ? '綠光功率（設定值）' : '假設功率 W（假設情境）' }}\n    <input v-if=\"!(res && res.power_w)\" type=\"number\" min=\"0.1\" max=\"9999\" step=\"0.1\" v-model.number=\"assumeW\" placeholder=\"未提供，不計 kWh\">\n    <span v-else class=\"pw\">{{ res.power_w }} W・來源 LAMP_POWER_W</span></label>\n   <div class=\"qb\"><button type=\"submit\" class=\"b\" :disabled=\"busy\"><v-icon :icon=\"busy ? 'mdi-timer-sand' : 'mdi-calculator-variant-outline'\" size=\"18\"/>{{ busy ? '計算中' : '計算' }}</button></div>\n  </form>\n  <div v-if=\"err\" class=\"note\" style=\"margin-top:10px\"><v-icon icon=\"mdi-alert-octagon\" size=\"18\"/><span>{{ err }}</span></div>\n  <div v-if=\"!W && res\" class=\"note\" style=\"margin-top:10px\"><v-icon icon=\"mdi-alert\" size=\"18\"/>\n   <span>綠光功率尚未提供（A 的綠光配置未核定），只列時數不計 kWh。可在上方輸入假設功率，結果會標示「假設」。</span></div>\n  <template v-if=\"res\">\n   <div class=\"scroll\" style=\"margin-top:12px\"><table class=\"t\">\n    <thead><tr><th>夜晚</th><th>確認亮</th><th>確認滅</th><th>未知</th><th>失聯</th><th>命令要求亮<br><span class=\"muted\">（推估，另列）</span></th><th>判定</th><th>節省 kWh<span v-if=\"hypo\" class=\"muted\">（假設）</span></th></tr></thead>\n    <tbody><tr v-for=\"n in res.nights\" :key=\"n.night\">\n     <td class=\"num\">{{ nightTxt(n.night) }}</td>\n     <td class=\"num\"><b>{{ h(n.confirmed_on_h) }}</b></td><td class=\"num\">{{ h(n.confirmed_off_h) }}</td>\n     <td class=\"num\">{{ h(n.unknown_h) }}</td><td class=\"num\">{{ h(n.lost_h) }}</td><td class=\"num muted\">{{ h(n.command_on_h) }}</td>\n     <td><span class=\"chip\" :class=\"'s-' + st(n)[0]\">{{ st(n)[1] }}</span></td>\n     <td class=\"num\">{{ save(n) }}</td>\n    </tr></tbody></table></div>\n   <div class=\"muted\" style=\"margin-top:6px\">節省 kWh = 功率 W ×（12 − 確認亮小時）÷ 1000。有缺口時列「未知全亮～未知全滅」的範圍。計算於 {{ at }}。</div>\n   <h4 class=\"sub\">每日累計（本地午夜切分）</h4>\n   <div class=\"scroll\"><table class=\"t\">\n    <thead><tr><th>日期</th><th>確認亮</th><th>未知</th><th>失聯</th><th>命令要求亮（推估）</th><th>樣本數</th></tr></thead>\n    <tbody><tr v-for=\"d in res.days\" :key=\"d.day\">\n     <td class=\"num\">{{ d.day }}<span v-if=\"!d.complete\" class=\"muted\">（未結束）</span></td>\n     <td class=\"num\"><b>{{ h(d.confirmed_on_h) }}</b></td><td class=\"num\">{{ h(d.unknown_h) }}</td><td class=\"num\">{{ h(d.lost_h) }}</td>\n     <td class=\"num muted\">{{ h(d.command_on_h) }}</td><td class=\"num\">{{ d.samples }}</td>\n    </tr></tbody></table></div>\n  </template>\n </div>\n</template>\n<script>\nexport default {\n data() { const d = new Date(), z = n => String(n).padStart(2, '0')\n  return { end: d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()), days: 7, assumeW: null, busy: false, err: '', res: null, at: '', timer: null } },\n computed: {\n  W() { return (this.res && this.res.power_w) || (this.assumeW > 0 ? this.assumeW : null) },\n  hypo() { return !(this.res && this.res.power_w) && this.assumeW > 0 },\n  gapS() { return this.res ? this.res.max_gap_s : 60 }\n },\n watch: {\n  msg(m) {\n   if (!m || m.topic !== 'energy/result') return\n   clearTimeout(this.timer); this.busy = false\n   const p = m.payload || {}\n   if (p.ok) { this.res = p; this.err = ''; this.at = new Date().toLocaleTimeString('zh-TW', { hour12: false }) }\n   else { this.res = null; this.err = ({ end: '日期格式不正確', days: '天數不正確', db: '找不到資料庫，平台可能還沒收到任何訊息', exec: '計算程式沒有回應' }[p.reason] || '計算失敗') + '（' + (p.reason || '未知') + '）' }\n  }\n },\n mounted() { this.run() },\n unmounted() { clearTimeout(this.timer) },\n methods: {\n  run() {\n   if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(this.end)) { this.err = '日期格式不正確（end）'; return }\n   this.busy = true; this.err = ''\n   this.send({ topic: 'energy/query', payload: { end: this.end, days: this.days } })\n   clearTimeout(this.timer)\n   this.timer = setTimeout(() => { if (this.busy) { this.busy = false; this.err = '計算程式沒有回應（exec）' } }, 20000)\n  },\n  h(x) { return x === null || x === undefined ? '—' : x.toFixed(2) + ' h' },\n  nightTxt(d) { const t = new Date(d + 'T00:00:00'), n = new Date(t.getTime() + 86400000), f = x => (x.getMonth() + 1) + '/' + x.getDate(); return f(t) + ' 晚 → ' + f(n) + ' 早' },\n  st(n) { return n.comparable ? ['ok', '可比較'] : ({ in_progress: ['pending', '進行中'], not_started: ['idle', '尚未開始'], no_data: ['unknown', '無資料'], gaps: ['warn', '有缺口'] }[n.reason] || ['unknown', '未知']) },\n  save(n) {\n   const W = this.W; if (!W || !n.complete || !n.samples) return '—'\n   const on = n.confirmed_on_h, gap = n.unknown_h + n.lost_h, f = x => (W * x / 1000).toFixed(3)\n   return n.comparable ? f(12 - on) : f(12 - on - gap) + ' ～ ' + f(12 - on)\n  }\n }\n}\n</script>\n<style>\n.gx .qf { display:grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap:10px 12px; align-items:end; }\n.gx .qf label { display:flex; flex-direction:column; gap:4px; font-size:13px; font-weight:500; color:var(--gx-text-2); }\n.gx .qf select, .gx .qf input { min-height:40px; padding:0 10px; border:1px solid var(--gx-line); border-radius:10px; background:var(--gx-surface); color:var(--gx-text); font:inherit; font-size:14px; }\n.gx .qf .pw { min-height:40px; display:flex; align-items:center; color:var(--gx-text); font-size:14px; }\n.gx .qf select:focus-visible, .gx .qf input:focus-visible, .gx .qb .b:focus-visible { outline:2px solid var(--gx-btn); outline-offset:2px; }\n.gx .qb { display:flex; gap:8px; }\n.gx .qb .b { flex:1; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; border:0; border-radius:10px; background:var(--gx-btn); color:var(--gx-on-btn); font:inherit; font-size:14px; font-weight:600; cursor:pointer; }\n.gx .qb .b:disabled { opacity:.45; cursor:not-allowed; }\n.gx h4.sub { margin:18px 0 6px; font-size:15px; font-weight:700; color:var(--gx-text); }\n</style>",
+    "storeOutMessages": false,
+    "passthru": false,
+    "resendOnRefresh": false,
+    "templateScope": "local",
+    "className": "",
+    "x": 160,
+    "y": 620,
+    "wires": [
+      [
+        "c200000000000044"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000044",
+    "type": "function",
+    "z": "c200000000000000",
+    "name": "節能參數白名單",
+    "func": "// 節能估算參數：日期格式與天數白名單，轉單一 base64 參數交給 energy.py（再驗證一次）\nconst p = msg.payload || {};\nconst bad = c => ({ topic: 'energy/result', _client: msg._client, payload: { ok: false, reason: c } });\nif (typeof p.end !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(p.end)) return [null, bad('end')];\nif (![1, 7, 14].includes(p.days)) return [null, bad('days')];\nreturn [{ _client: msg._client, payload: Buffer.from(JSON.stringify({ end: p.end, days: p.days })).toString('base64') }, null];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 370,
+    "y": 620,
+    "wires": [
+      [
+        "c200000000000045"
+      ],
+      [
+        "c200000000000078"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000045",
+    "type": "exec",
+    "z": "c200000000000000",
+    "name": "energy.py（唯讀）",
+    "command": ".venv\\Scripts\\python.exe node-red/storage/energy.py --db data/simulated/output/platform.sqlite --q",
+    "addpay": "payload",
+    "append": "",
+    "useSpawn": "false",
+    "timer": "15",
+    "winHide": true,
+    "oldrc": false,
+    "x": 580,
+    "y": 620,
+    "wires": [
+      [
+        "c200000000000046"
+      ],
+      [],
+      []
+    ]
+  },
+  {
+    "id": "c200000000000046",
+    "type": "function",
+    "z": "c200000000000000",
+    "name": "節能結果",
+    "func": "// 查詢結果：query.py 輸出一行 JSON；解析失敗回 exec 錯誤\nlet r;\ntry { r = JSON.parse(String(msg.payload).trim().split('\\n').pop()); } catch (e) { r = { ok: false, reason: 'exec' }; }\nif (!r || typeof r.ok !== 'boolean') r = { ok: false, reason: 'exec' };\nreturn { topic: 'energy/result', _client: msg._client, payload: r };",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 780,
+    "y": 620,
+    "wires": [
+      [
+        "c200000000000078"
       ]
     ]
   },

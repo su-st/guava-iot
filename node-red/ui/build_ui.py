@@ -1,6 +1,6 @@
 """C 平台 Dashboard 2.0 建置腳本：改寫 node-red/platform.json 的 C Dashboard 與模擬裝置節點。
 重複執行結果相同。之後執行 node-red/merge.py 重產 flows.json。
-六頁：總覽、環境監控、燈具控制、日照排程、歷史紀錄、設備診斷。
+七頁：總覽、環境監控、燈具控制、日照排程、歷史紀錄、節能估算（T14）、設備診斷。
 - 全站樣式 site:style（色彩變數、淺／深色、側欄、卡片），規範見 DESIGN_SYSTEM.md
 - 主題切換鈕 widget:ui，Teleport 到標題列，每頁可用
 - 平台狀態函式：遙測、狀態、ACK、事件、排程、拒收、節點狀態，記憶體紀錄 50 筆
@@ -509,6 +509,105 @@ try { r = JSON.parse(String(msg.payload).trim().split('\n').pop()); } catch (e) 
 if (!r || typeof r.ok !== 'boolean') r = { ok: false, reason: 'exec' };
 return { topic: 'history/result', _client: msg._client, payload: r };"""
 
+# ---------------------------------------------------------------- T14 節能估算
+ENERGY = r"""<template>
+ <div class="gx">
+  <div class="note info" style="margin-bottom:12px"><v-icon icon="mdi-information-outline" size="18"/>
+   <span>每夜固定比較 18:00 至次日 06:00（12 小時）。開燈時數只算燈旁回饋確認亮的時間；命令要求亮另列，不混算。
+   樣本間隔超過 {{ gapS }} 秒算失聯，回饋未知也不當關燈；有缺口的夜晚只列範圍，不給單一數字。</span></div>
+  <form class="qf" @submit.prevent="run">
+   <label>最後一夜（開始日期）<input type="date" v-model="end" required></label>
+   <label>天數<select v-model.number="days"><option :value="1">1 夜</option><option :value="7">7 夜</option><option :value="14">14 夜</option></select></label>
+   <label>{{ res && res.power_w ? '綠光功率（設定值）' : '假設功率 W（假設情境）' }}
+    <input v-if="!(res && res.power_w)" type="number" min="0.1" max="9999" step="0.1" v-model.number="assumeW" placeholder="未提供，不計 kWh">
+    <span v-else class="pw">{{ res.power_w }} W・來源 LAMP_POWER_W</span></label>
+   <div class="qb"><button type="submit" class="b" :disabled="busy"><v-icon :icon="busy ? 'mdi-timer-sand' : 'mdi-calculator-variant-outline'" size="18"/>{{ busy ? '計算中' : '計算' }}</button></div>
+  </form>
+  <div v-if="err" class="note" style="margin-top:10px"><v-icon icon="mdi-alert-octagon" size="18"/><span>{{ err }}</span></div>
+  <div v-if="!W && res" class="note" style="margin-top:10px"><v-icon icon="mdi-alert" size="18"/>
+   <span>綠光功率尚未提供（A 的綠光配置未核定），只列時數不計 kWh。可在上方輸入假設功率，結果會標示「假設」。</span></div>
+  <template v-if="res">
+   <div class="scroll" style="margin-top:12px"><table class="t">
+    <thead><tr><th>夜晚</th><th>確認亮</th><th>確認滅</th><th>未知</th><th>失聯</th><th>命令要求亮<br><span class="muted">（推估，另列）</span></th><th>判定</th><th>節省 kWh<span v-if="hypo" class="muted">（假設）</span></th></tr></thead>
+    <tbody><tr v-for="n in res.nights" :key="n.night">
+     <td class="num">{{ nightTxt(n.night) }}</td>
+     <td class="num"><b>{{ h(n.confirmed_on_h) }}</b></td><td class="num">{{ h(n.confirmed_off_h) }}</td>
+     <td class="num">{{ h(n.unknown_h) }}</td><td class="num">{{ h(n.lost_h) }}</td><td class="num muted">{{ h(n.command_on_h) }}</td>
+     <td><span class="chip" :class="'s-' + st(n)[0]">{{ st(n)[1] }}</span></td>
+     <td class="num">{{ save(n) }}</td>
+    </tr></tbody></table></div>
+   <div class="muted" style="margin-top:6px">節省 kWh = 功率 W ×（12 − 確認亮小時）÷ 1000。有缺口時列「未知全亮～未知全滅」的範圍。計算於 {{ at }}。</div>
+   <h4 class="sub">每日累計（本地午夜切分）</h4>
+   <div class="scroll"><table class="t">
+    <thead><tr><th>日期</th><th>確認亮</th><th>未知</th><th>失聯</th><th>命令要求亮（推估）</th><th>樣本數</th></tr></thead>
+    <tbody><tr v-for="d in res.days" :key="d.day">
+     <td class="num">{{ d.day }}<span v-if="!d.complete" class="muted">（未結束）</span></td>
+     <td class="num"><b>{{ h(d.confirmed_on_h) }}</b></td><td class="num">{{ h(d.unknown_h) }}</td><td class="num">{{ h(d.lost_h) }}</td>
+     <td class="num muted">{{ h(d.command_on_h) }}</td><td class="num">{{ d.samples }}</td>
+    </tr></tbody></table></div>
+  </template>
+ </div>
+</template>
+<script>
+export default {
+ data() { const d = new Date(), z = n => String(n).padStart(2, '0')
+  return { end: d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()), days: 7, assumeW: null, busy: false, err: '', res: null, at: '', timer: null } },
+ computed: {
+  W() { return (this.res && this.res.power_w) || (this.assumeW > 0 ? this.assumeW : null) },
+  hypo() { return !(this.res && this.res.power_w) && this.assumeW > 0 },
+  gapS() { return this.res ? this.res.max_gap_s : 60 }
+ },
+ watch: {
+  msg(m) {
+   if (!m || m.topic !== 'energy/result') return
+   clearTimeout(this.timer); this.busy = false
+   const p = m.payload || {}
+   if (p.ok) { this.res = p; this.err = ''; this.at = new Date().toLocaleTimeString('zh-TW', { hour12: false }) }
+   else { this.res = null; this.err = ({ end: '日期格式不正確', days: '天數不正確', db: '找不到資料庫，平台可能還沒收到任何訊息', exec: '計算程式沒有回應' }[p.reason] || '計算失敗') + '（' + (p.reason || '未知') + '）' }
+  }
+ },
+ mounted() { this.run() },
+ unmounted() { clearTimeout(this.timer) },
+ methods: {
+  run() {
+   if (!/^\d{4}-\d{2}-\d{2}$/.test(this.end)) { this.err = '日期格式不正確（end）'; return }
+   this.busy = true; this.err = ''
+   this.send({ topic: 'energy/query', payload: { end: this.end, days: this.days } })
+   clearTimeout(this.timer)
+   this.timer = setTimeout(() => { if (this.busy) { this.busy = false; this.err = '計算程式沒有回應（exec）' } }, 20000)
+  },
+  h(x) { return x === null || x === undefined ? '—' : x.toFixed(2) + ' h' },
+  nightTxt(d) { const t = new Date(d + 'T00:00:00'), n = new Date(t.getTime() + 86400000), f = x => (x.getMonth() + 1) + '/' + x.getDate(); return f(t) + ' 晚 → ' + f(n) + ' 早' },
+  st(n) { return n.comparable ? ['ok', '可比較'] : ({ in_progress: ['pending', '進行中'], not_started: ['idle', '尚未開始'], no_data: ['unknown', '無資料'], gaps: ['warn', '有缺口'] }[n.reason] || ['unknown', '未知']) },
+  save(n) {
+   const W = this.W; if (!W || !n.complete || !n.samples) return '—'
+   const on = n.confirmed_on_h, gap = n.unknown_h + n.lost_h, f = x => (W * x / 1000).toFixed(3)
+   return n.comparable ? f(12 - on) : f(12 - on - gap) + ' ～ ' + f(12 - on)
+  }
+ }
+}
+</script>
+<style>
+.gx .qf { display:grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap:10px 12px; align-items:end; }
+.gx .qf label { display:flex; flex-direction:column; gap:4px; font-size:13px; font-weight:500; color:var(--gx-text-2); }
+.gx .qf select, .gx .qf input { min-height:40px; padding:0 10px; border:1px solid var(--gx-line); border-radius:10px; background:var(--gx-surface); color:var(--gx-text); font:inherit; font-size:14px; }
+.gx .qf .pw { min-height:40px; display:flex; align-items:center; color:var(--gx-text); font-size:14px; }
+.gx .qf select:focus-visible, .gx .qf input:focus-visible, .gx .qb .b:focus-visible { outline:2px solid var(--gx-btn); outline-offset:2px; }
+.gx .qb { display:flex; gap:8px; }
+.gx .qb .b { flex:1; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; border:0; border-radius:10px; background:var(--gx-btn); color:var(--gx-on-btn); font:inherit; font-size:14px; font-weight:600; cursor:pointer; }
+.gx .qb .b:disabled { opacity:.45; cursor:not-allowed; }
+.gx h4.sub { margin:18px 0 6px; font-size:15px; font-weight:700; color:var(--gx-text); }
+</style>"""
+
+EPARAM = r"""// 節能估算參數：日期格式與天數白名單，轉單一 base64 參數交給 energy.py（再驗證一次）
+const p = msg.payload || {};
+const bad = c => ({ topic: 'energy/result', _client: msg._client, payload: { ok: false, reason: c } });
+if (typeof p.end !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(p.end)) return [null, bad('end')];
+if (![1, 7, 14].includes(p.days)) return [null, bad('days')];
+return [{ _client: msg._client, payload: Buffer.from(JSON.stringify({ end: p.end, days: p.days })).toString('base64') }, null];"""
+
+ERESULT = QRESULT.replace("history/result", "energy/result")
+
 # ---------------------------------------------------------------- 環境監控：逐來源健康
 SRC = r"""<template>
  <div class="gx">
@@ -800,7 +899,8 @@ PAGES = [  # id, name, path, icon, order
     (i2(51), "燈具控制", "/control", "lightbulb-outline", 3),
     (i2(52), "日照排程", "/schedule", "weather-sunset", 4),
     (i2(53), "歷史紀錄", "/history", "history", 5),
-    (i2(54), "設備診斷", "/devices", "stethoscope", 6),
+    (i2(55), "節能估算", "/energy", "leaf", 6),
+    (i2(54), "設備診斷", "/devices", "stethoscope", 7),
 ]
 GROUPS = [  # id, page, name, width, order, showTitle
     (i2(6), PAGE, "系統狀態", 12, 1, False), (i2(4), PAGE, "環境感測", 6, 2, True), (i2(5), PAGE, "燈具控制", 6, 3, True),
@@ -810,6 +910,7 @@ GROUPS = [  # id, page, name, width, order, showTitle
     (i2(64), i2(52), "日落排程與校正", 12, 1, True),
     (i2(67), i2(53), "資料庫查詢", 12, 1, True), (i2(65), i2(53), "本次即時紀錄", 12, 2, True),
     (i2(66), i2(54), "系統元件", 12, 1, True),
+    (i2(68), i2(55), "開燈時數與節能（T14）", 12, 1, True),
 ]
 TEMPLATES = [  # id, group, name, format, wires
     (i2(24), i2(6), "系統狀態列", TOP, []), (i2(21), i2(4), "環境感測卡", MON, []), (i2(22), i2(5), "燈具控制卡", CTL, [CMD_ID]),
@@ -820,7 +921,8 @@ TEMPLATES = [  # id, group, name, format, wires
 ]
 STYLE_ID, THEMEW_ID, STATUS_ID = i2(80), i2(81), i2(90)
 QUERY_ID, QPARAM_ID, QEXEC_ID, QRESULT_ID = i2(77), i2(41), i2(42), i2(43)
-OWN = {p[0] for p in PAGES} | {g[0] for g in GROUPS} | {t[0] for t in TEMPLATES} | {STYLE_ID, THEMEW_ID, STATUS_ID, QUERY_ID, QPARAM_ID, QEXEC_ID, QRESULT_ID}
+ENERGY_ID, EPARAM_ID, EEXEC_ID, ERESULT_ID = i2(78), i2(44), i2(45), i2(46)
+OWN = {p[0] for p in PAGES} | {g[0] for g in GROUPS} | {t[0] for t in TEMPLATES} | {STYLE_ID, THEMEW_ID, STATUS_ID, QUERY_ID, QPARAM_ID, QEXEC_ID, QRESULT_ID, ENERGY_ID, EPARAM_ID, EEXEC_ID, ERESULT_ID}
 base_page = next(n for n in flows if n["id"] == PAGE)
 
 flows = [n for n in flows if not (n["type"] == "ui-button" and n.get("z") == TAB2)]
@@ -868,6 +970,21 @@ flows.append({"id": QEXEC_ID, "type": "exec", "z": TAB2, "name": "query.py（唯
 flows.append({"id": QRESULT_ID, "type": "function", "z": TAB2, "name": "查詢結果", "func": QRESULT, "outputs": 1,
               "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 780, "y": 560,
               "wires": [[QUERY_ID]]})
+# T14 節能估算：同查詢模式，energy.py 唯讀；功率只讀 Node-RED 程序環境變數 LAMP_POWER_W
+flows.append({"id": ENERGY_ID, "type": "ui-template", "z": TAB2, "group": i2(68), "page": "", "ui": "", "name": "節能估算",
+              "order": 1, "width": "0", "height": "0", "head": "", "format": ENERGY, "storeOutMessages": False,
+              "passthru": False, "resendOnRefresh": False, "templateScope": "local", "className": "",
+              "x": 160, "y": 620, "wires": [[EPARAM_ID]]})
+flows.append({"id": EPARAM_ID, "type": "function", "z": TAB2, "name": "節能參數白名單", "func": EPARAM, "outputs": 2,
+              "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 370, "y": 620,
+              "wires": [[EEXEC_ID], [ENERGY_ID]]})
+flows.append({"id": EEXEC_ID, "type": "exec", "z": TAB2, "name": "energy.py（唯讀）",
+              "command": ".venv\\Scripts\\python.exe node-red/storage/energy.py --db " + ARGS.db + " --q",
+              "addpay": "payload", "append": "", "useSpawn": "false", "timer": "15", "winHide": True, "oldrc": False,
+              "x": 580, "y": 620, "wires": [[ERESULT_ID], [], []]})
+flows.append({"id": ERESULT_ID, "type": "function", "z": TAB2, "name": "節能結果", "func": ERESULT, "outputs": 1,
+              "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 780, "y": 620,
+              "wires": [[ENERGY_ID]]})
 # 模擬裝置命令去重：兩個重疊訂閱共用同一 broker 連線，命令會收到兩次
 DEDUP_ID = "c300000000000010"
 for n in flows:
