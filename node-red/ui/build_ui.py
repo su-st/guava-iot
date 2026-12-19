@@ -5,12 +5,18 @@
 - 主題切換鈕 widget:ui，Teleport 到標題列，每頁可用
 - 平台狀態函式：遙測、狀態、ACK、事件、排程、拒收、節點狀態，記憶體紀錄 50 筆
 - 模擬裝置命令去重（重疊訂閱會讓同一命令到兩次）
-- 不動 MQTT 契約與入庫程式；資料庫查詢與 CSV 匯出尚未做（頁面明寫）
+- 歷史頁資料庫查詢：參數白名單 → exec 執行 storage/query.py（唯讀）→ 結果表與 CSV 下載
+- 不動 MQTT 契約與入庫程式
+用法：build_ui.py [目標 JSON，預設 node-red/platform.json] [--db 查詢的 SQLite，預設 platform.sqlite]
 """
-import json
+import argparse, json
 from pathlib import Path
 
-LAB = Path(__file__).resolve().parent.parent / "platform.json"
+_ap = argparse.ArgumentParser()
+_ap.add_argument("target", nargs="?", default=str(Path(__file__).resolve().parent.parent / "platform.json"))
+_ap.add_argument("--db", default="data/simulated/output/platform.sqlite")
+ARGS = _ap.parse_args()
+LAB = Path(ARGS.target)
 flows = json.loads(LAB.read_text(encoding="utf8"))
 def i2(n): return "c2%014d" % n
 
@@ -380,7 +386,7 @@ RECENT = r"""<template>
 HIST = r"""<template>
  <div class="gx">
   <div class="note info" style="margin-bottom:12px"><v-icon icon="mdi-information-outline" size="18"/>
-   <span>這裡是平台這次啟動後的即時紀錄（記憶體，最多 50 筆，重啟會清空）。依時間範圍查詢資料庫、匯出 CSV 尚未完成。</span></div>
+   <span>平台這次啟動後的即時紀錄（記憶體，最多 50 筆，重啟會清空）。要查已存入資料庫的歷史資料，請用上方「資料庫查詢」。</span></div>
   <div class="filters" role="group" aria-label="紀錄類型篩選">
    <button v-for="c in cats" :key="c[0]" type="button" class="f" :class="{ on: cat === c[0] }" :aria-pressed="cat === c[0]" @click="cat = c[0]">{{ c[1] }}</button>
   </div>
@@ -399,6 +405,109 @@ HIST = r"""<template>
 .gx .f { min-height:36px; padding:0 14px; border-radius:18px; border:1px solid var(--gx-line); background:var(--gx-surface); color:var(--gx-text-2); font:inherit; font-size:13px; cursor:pointer; }
 .gx .f.on { background:var(--gx-ok-bg); color:var(--gx-ok); border-color:transparent; font-weight:600; }
 </style>"""
+
+# ---------------------------------------------------------------- 歷史頁：資料庫查詢與 CSV
+QUERY = r"""<template>
+ <div class="gx">
+  <form class="qf" @submit.prevent="run">
+   <label>類型<select v-model="kind">
+    <option v-for="k in kinds" :key="k[0]" :value="k[0]">{{ k[1] }}</option></select></label>
+   <label>開始（台灣時間）<input type="datetime-local" v-model="since"></label>
+   <label>結束<input type="datetime-local" v-model="until"></label>
+   <label>最多筆數<select v-model.number="limit"><option :value="100">100</option><option :value="500">500</option><option :value="2000">2000</option></select></label>
+   <div class="qb">
+    <button type="submit" class="b" :disabled="busy"><v-icon :icon="busy ? 'mdi-timer-sand' : 'mdi-magnify'" size="18"/>{{ busy ? '查詢中' : '查詢' }}</button>
+    <button type="button" class="b alt" :disabled="busy || !csvRows.length" @click="csv"><v-icon icon="mdi-download" size="18"/>匯出 CSV</button>
+   </div>
+  </form>
+  <div v-if="err" class="note" style="margin-top:10px"><v-icon icon="mdi-alert-octagon" size="18"/><span>{{ err }}</span></div>
+  <div v-if="!res && !err" class="empty-state"><v-icon icon="mdi-database-search-outline" size="28"/><b>尚未查詢</b>選擇類型與時間範圍後按「查詢」。不填時間就查最新的資料。</div>
+  <template v-if="res">
+   <div class="muted" style="margin:10px 0 6px">
+    找到 {{ res.count }} 筆<span v-if="res.truncated">（只列最新 {{ res.limit }} 筆，請縮小時間範圍）</span>・時間為裝置送出時間，拒收為平台收到時間・查詢於 {{ at }}
+   </div>
+   <div v-if="!res.rows.length" class="empty-state"><v-icon icon="mdi-database-off-outline" size="28"/><b>這個範圍沒有資料</b>換一個類型或時間範圍。</div>
+   <div v-else class="scroll"><table class="t">
+    <thead><tr><th>時間</th><th>類型</th><th>內容</th><th>序號</th></tr></thead>
+    <tbody><tr v-for="r in shown" :key="r.kind + r.id">
+     <td class="num">{{ tm(r.occurred) }}</td><td><span class="chip" :class="r.kind === 'reject' ? 's-warn' : 's-idle'">{{ kname(r.kind) }}</span></td>
+     <td>{{ r.summary }}</td><td class="num muted">{{ r.seq === null ? '—' : r.seq }}</td>
+    </tr></tbody></table></div>
+   <div v-if="res.rows.length > shown.length" class="muted" style="margin-top:6px">畫面只列前 {{ shown.length }} 筆，CSV 會包含全部 {{ csvRows.length }} 筆訊息。</div>
+   <div class="muted" style="margin-top:6px">CSV 欄位：device, boot, kind, seq, occurred, received, body（完整原文）；拒收紀錄沒有原文，不放進 CSV。</div>
+  </template>
+ </div>
+</template>
+<script>
+export default {
+ data() { return { kind: 'all', since: '', until: '', limit: 500, busy: false, err: '', res: null, at: '', timer: null,
+  kinds: [['all', '全部'], ['telemetry', '遙測'], ['status', '裝置狀態'], ['event', '事件'], ['command', '命令'], ['ack', '命令回應'], ['schedule', '排程'], ['reject', '拒收']] } },
+ computed: {
+  shown() { return this.res ? this.res.rows.slice(0, 200) : [] },
+  csvRows() { return this.res ? this.res.rows.filter(r => r.body) : [] }
+ },
+ watch: {
+  msg(m) {
+   if (!m || m.topic !== 'history/result') return
+   clearTimeout(this.timer); this.busy = false
+   const p = m.payload || {}
+   if (p.ok) { this.res = p; this.err = ''; this.at = new Date().toLocaleTimeString('zh-TW', { hour12: false }) }
+   else { this.res = null; this.err = this.reason(p.reason) }
+  }
+ },
+ methods: {
+  reason(c) { return ({ kind: '類型不正確', since: '開始時間格式不正確', until: '結束時間格式不正確', range: '開始時間晚於結束時間',
+   limit: '筆數不正確', db: '找不到資料庫，平台可能還沒收到任何訊息', params: '查詢參數不正確', exec: '查詢程式沒有回應' }[c] || '查詢失敗') + '（' + (c || '未知') + '）' },
+  run() {
+   if (this.since && this.until && this.since > this.until) { this.err = this.reason('range'); return }
+   this.busy = true; this.err = ''
+   this.send({ topic: 'history/query', payload: { kind: this.kind, since: this.since || null, until: this.until || null, limit: this.limit } })
+   clearTimeout(this.timer)
+   this.timer = setTimeout(() => { if (this.busy) { this.busy = false; this.err = this.reason('exec') } }, 20000)
+  },
+  tm(x) { if (!x) return '—'; const d = new Date(x); return isNaN(d) ? x : d.toLocaleString('zh-TW', { hour12: false }) },
+  kname(k) { return Object.fromEntries(this.kinds)[k] || k },
+  csv() {
+   const q = v => v === null || v === undefined ? '' : (/[",\r\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v))
+   const rows = this.csvRows.slice().reverse()
+   const lines = [['device', 'boot', 'kind', 'seq', 'occurred', 'received', 'body'].join(',')]
+    .concat(rows.map(r => [r.device, r.boot, r.kind, r.seq, r.occurred, r.received, r.body].map(q).join(',')))
+   const blob = new Blob(['\ufeff' + lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' })
+   const a = document.createElement('a'), d = new Date(), z = n => String(n).padStart(2, '0'), stamp = '' + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + '-' + z(d.getHours()) + z(d.getMinutes())
+   a.href = URL.createObjectURL(blob); a.download = 'guava-history-' + this.kind + '-' + stamp + '.csv'
+   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+ },
+ unmounted() { clearTimeout(this.timer) }
+}
+</script>
+<style>
+.gx .qf { display:grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap:10px 12px; align-items:end; }
+.gx .qf label { display:flex; flex-direction:column; gap:4px; font-size:13px; font-weight:500; color:var(--gx-text-2); }
+.gx .qf select, .gx .qf input { min-height:40px; padding:0 10px; border:1px solid var(--gx-line); border-radius:10px; background:var(--gx-surface); color:var(--gx-text); font:inherit; font-size:14px; color-scheme: inherit; }
+.gx .qf select:focus-visible, .gx .qf input:focus-visible, .gx .qb .b:focus-visible { outline:2px solid var(--gx-btn); outline-offset:2px; }
+.gx .qb { display:flex; gap:8px; }
+.gx .qb .b { flex:1; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; border:0; border-radius:10px; background:var(--gx-btn); color:var(--gx-on-btn); font:inherit; font-size:14px; font-weight:600; cursor:pointer; }
+.gx .qb .b.alt { background:transparent; color:var(--gx-text); border:1px solid var(--gx-line); }
+.gx .qb .b:disabled { opacity:.45; cursor:not-allowed; }
+</style>"""
+
+QPARAM = r"""// 歷史查詢參數：只放行白名單與固定格式，轉成單一 base64 參數交給 query.py（再驗證一次）
+const p = msg.payload || {};
+const KINDS = ['all', 'telemetry', 'status', 'event', 'command', 'ack', 'schedule', 'reject'];
+const T = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const bad = c => ({ topic: 'history/result', _client: msg._client, payload: { ok: false, reason: c } });
+if (!KINDS.includes(p.kind)) return [null, bad('kind')];
+for (const k of ['since', 'until']) if (p[k] !== null && p[k] !== undefined && !T.test(p[k])) return [null, bad(k)];
+if (![100, 500, 2000].includes(p.limit)) return [null, bad('limit')];
+const q = { kind: p.kind, since: p.since || null, until: p.until || null, limit: p.limit };
+return [{ _client: msg._client, payload: Buffer.from(JSON.stringify(q)).toString('base64') }, null];"""
+
+QRESULT = r"""// 查詢結果：query.py 輸出一行 JSON；解析失敗回 exec 錯誤
+let r;
+try { r = JSON.parse(String(msg.payload).trim().split('\n').pop()); } catch (e) { r = { ok: false, reason: 'exec' }; }
+if (!r || typeof r.ok !== 'boolean') r = { ok: false, reason: 'exec' };
+return { topic: 'history/result', _client: msg._client, payload: r };"""
 
 # ---------------------------------------------------------------- 環境監控：逐來源健康
 SRC = r"""<template>
@@ -699,7 +808,7 @@ GROUPS = [  # id, page, name, width, order, showTitle
     (i2(60), i2(50), "即時感測", 7, 1, True), (i2(61), i2(50), "資料來源健康", 5, 2, True),
     (i2(62), i2(51), "綠光驅蛾燈", 7, 1, True), (i2(63), i2(51), "命令紀錄", 5, 2, True),
     (i2(64), i2(52), "日落排程與校正", 12, 1, True),
-    (i2(65), i2(53), "事件與操作紀錄", 12, 1, True),
+    (i2(67), i2(53), "資料庫查詢", 12, 1, True), (i2(65), i2(53), "本次即時紀錄", 12, 2, True),
     (i2(66), i2(54), "系統元件", 12, 1, True),
 ]
 TEMPLATES = [  # id, group, name, format, wires
@@ -710,7 +819,8 @@ TEMPLATES = [  # id, group, name, format, wires
     (i2(74), i2(64), "日照排程卡", SCHED, []), (i2(75), i2(65), "歷史紀錄卡", HIST, []), (i2(76), i2(66), "設備診斷卡", DIAG, []),
 ]
 STYLE_ID, THEMEW_ID, STATUS_ID = i2(80), i2(81), i2(90)
-OWN = {p[0] for p in PAGES} | {g[0] for g in GROUPS} | {t[0] for t in TEMPLATES} | {STYLE_ID, THEMEW_ID, STATUS_ID}
+QUERY_ID, QPARAM_ID, QEXEC_ID, QRESULT_ID = i2(77), i2(41), i2(42), i2(43)
+OWN = {p[0] for p in PAGES} | {g[0] for g in GROUPS} | {t[0] for t in TEMPLATES} | {STYLE_ID, THEMEW_ID, STATUS_ID, QUERY_ID, QPARAM_ID, QEXEC_ID, QRESULT_ID}
 base_page = next(n for n in flows if n["id"] == PAGE)
 
 flows = [n for n in flows if not (n["type"] == "ui-button" and n.get("z") == TAB2)]
@@ -743,6 +853,21 @@ flows.append({"id": THEMEW_ID, "type": "ui-template", "z": TAB2, "group": "", "p
               "resendOnRefresh": True, "templateScope": "widget:ui", "className": "", "x": 140, "y": 460, "wires": [[]]})
 flows.append({"id": STATUS_ID, "type": "status", "z": TAB1, "name": "入庫節點狀態", "scope": [MQTT_IN, DAEMON],
               "x": 380, "y": 220, "wires": [[STATE_ID]]})
+# 歷史查詢：模板 → 參數白名單 → exec（query.py 唯讀，cwd 為專案根目錄）→ 結果 → 同一模板。不接平台狀態廣播。
+flows.append({"id": QUERY_ID, "type": "ui-template", "z": TAB2, "group": i2(67), "page": "", "ui": "", "name": "資料庫查詢",
+              "order": 1, "width": "0", "height": "0", "head": "", "format": QUERY, "storeOutMessages": False,
+              "passthru": False, "resendOnRefresh": False, "templateScope": "local", "className": "",
+              "x": 160, "y": 560, "wires": [[QPARAM_ID]]})
+flows.append({"id": QPARAM_ID, "type": "function", "z": TAB2, "name": "查詢參數白名單", "func": QPARAM, "outputs": 2,
+              "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 370, "y": 560,
+              "wires": [[QEXEC_ID], [QUERY_ID]]})
+flows.append({"id": QEXEC_ID, "type": "exec", "z": TAB2, "name": "query.py（唯讀）",
+              "command": ".venv\\Scripts\\python.exe node-red/storage/query.py --db " + ARGS.db + " --q",
+              "addpay": "payload", "append": "", "useSpawn": "false", "timer": "15", "winHide": True, "oldrc": False,
+              "x": 580, "y": 560, "wires": [[QRESULT_ID], [], []]})
+flows.append({"id": QRESULT_ID, "type": "function", "z": TAB2, "name": "查詢結果", "func": QRESULT, "outputs": 1,
+              "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 780, "y": 560,
+              "wires": [[QUERY_ID]]})
 # 模擬裝置命令去重：兩個重疊訂閱共用同一 broker 連線，命令會收到兩次
 DEDUP_ID = "c300000000000010"
 for n in flows:

@@ -29,17 +29,23 @@ Dashboard 2.0 網址 http://127.0.0.1:1880/dashboard （只在本機）。左側
 | 環境監控 | 六項數值（缺值顯示未知，照度無模型顯示不提供）、逐來源健康 |
 | 燈具控制 | 四步：要求送出 → ACK → 燈旁回饋 → 結果判定；命令紀錄 10 筆與判定規則。30 秒無回應判逾時，不自動反向操作；遲到 ACK 只更新原單 |
 | 日照排程 | 最新 schedule 的版本、來源、期限、三日日出日落、日落校正；未收到顯示空狀態 |
-| 歷史紀錄 | 本次啟動後記憶體紀錄 50 筆，依類型篩選（重啟清空） |
+| 歷史紀錄 | 資料庫查詢（類型、台灣時間範圍、最多 100／500／2000 筆，含拒收）與 CSV 下載；下方為本次啟動後記憶體紀錄 50 筆 |
 | 設備診斷 | MQTT 連線、入庫程式、裝置、寫入筆數、拒收（中文原因＋代碼）、裝置時鐘 |
 
 即時執行時 ingest.py 用 `--clock real` 依本機時間驗證；單元測試仍用 simulation.json 固定時間。
 
-改畫面：編修 `ui/build_ui.py`，執行 `.venv\Scripts\python.exe node-red/ui/build_ui.py`（改寫 platform.json 的 C Dashboard 與模擬裝置節點，重複執行結果相同），再跑 merge.py 與 import.cjs。
+歷史查詢：模板 → 「查詢參數白名單」→ exec 執行 `storage/query.py --q <base64>`（`mode=ro` 唯讀開資料庫，再驗證一次參數）→ 結果回同一模板。CSV 由瀏覽器產生，欄位同 demo.py 的 messages.csv（device, boot, kind, seq, occurred, received, body），加 UTF-8 BOM 讓 Excel 正確顯示中文；拒收沒有原文，不放進 CSV。命令列交 B 的檔案：
+
+```powershell
+.venv\Scripts\python.exe node-red/storage/query.py --csv data/simulated/output/messages.csv --kind telemetry --since 2026-12-19T17:00 --until 2026-12-19T18:00
+```
+
+改畫面：編修 `ui/build_ui.py`，執行 `.venv\Scripts\python.exe node-red/ui/build_ui.py`（可加目標檔與 `--db`，測試站用；預設改寫 platform.json 的 C Dashboard 與模擬裝置節點，重複執行結果相同），再跑 merge.py 與 import.cjs。
 
 分頁「C 模擬裝置」是無硬體時的展示用 ESP32：每 10 秒 telemetry、上線 status，收到 command 回 ACCEPTED 再 APPLIED。只用 guava/sim/esp01/*，資料標 simulation，畫面標「模擬資料，非實測」。實機接上後停用此分頁。command_seq 以毫秒時間遞增，重啟後仍大於舊值。平台與模擬裝置共用同一 Broker 連線，兩個重疊訂閱會讓命令到兩次，模擬裝置前的「命令去重」依 command_id 只處理一次。
 
 TODO C（輸入／輸出／通過條件）：
 - 入庫成功的 event 接 D 子流程，取代測試路由；通過：import.cjs 驗證 event 經子流程得到 MOCK_ONLY。
-- 歷史紀錄頁改查 SQLite（依時間範圍）並匯出 CSV；通過：匯出檔與資料庫筆數一致。
+- 正式儲存（C，依 D 開通正式 topic 與 measured 契約後）：輸入 guava/esp01/* 實測訊息，輸出獨立正式資料庫；通過：simulation 與 measured 分庫、T25 缺值不補造。
 - 節能估算（T14）與異常通知區；實測模式的可信時間來源。
 - 「入庫成功」「狀態節點」以跨分頁連線接平台狀態函式，之後可改用 link 節點便於閱讀。
