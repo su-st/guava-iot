@@ -168,12 +168,33 @@ class Session:
         m.update(timestamp=None, time_valid=False)
         return self.packet(m)
 
+    def _withdraw(self, seq):
+        self.sent.pop(seq, None)
+        self.pending.pop(seq, None)
+
     def enqueue(self, msg):
         packet = self.packet(msg)
         cost = sum(len(p.raw) for p in self.pending.values())
-        if msg["seq"] not in self.pending and cost+len(packet.raw) > self.capacity:
-            self.losses += 1
-            return
+        shortage = cost + len(packet.raw) - self.capacity
+        if msg["seq"] not in self.pending and shortage > 0:
+            # 事件優先於 ACK（包括拒絕回覆）。只撤下傳輸副本，保留命令結果。
+            # 若撤下所有 ACK 仍放不下，不白白移除其他封包。
+            victims = []
+            if msg["kind"] == "event":
+                ack_topic = self.rx.topic("ack")
+                for seq, queued in self.pending.items():
+                    if queued.topic != ack_topic:
+                        continue
+                    victims.append(seq)
+                    shortage -= len(queued.raw)
+                    if shortage <= 0:
+                        break
+            if shortage > 0:
+                self.losses += 1
+                return
+            for seq in victims:
+                self._withdraw(seq)
+            self.losses += len(victims)
         self.pending[msg["seq"]] = packet
         # 同一指令索取原回覆時，沿用原序號和內容，再次交給傳輸層。
         self.sent.pop(msg["seq"], None)
@@ -288,6 +309,7 @@ class Session:
             self.commands[key] = self.command, ack
             self.enqueue(ack)
         failed_commands = []
+        transitions = []
         for serial, start, kind, phase, severity, reason, revision in changes:
             eid = f"{self.cfg['device_id']}-{self.cfg['device_boot']}-{serial}"
             previous = self.active.pop(eid, None)
@@ -316,12 +338,14 @@ class Session:
                 command_id=linked, notification_status="UNSENT")
             if revision == 1:
                 self.active[eid] = event
+            transitions.append(event)
+        # 整輪失效的受理回覆先釋放空間，再排事件，最後才排可重查的失敗回覆。
+        for cid, _ in failed_commands:
+            self._withdraw(self.commands[cid][1]["seq"])
+        for event in transitions:
             self.enqueue(event)
-        # 先送同輪動作及保護事件，避免多筆 ACK 拆散需合併的故障通知。
         for cid, reason in failed_commands:
-            original, prior = self.commands[cid]
-            self.sent.pop(prior["seq"], None)
-            self.pending.pop(prior["seq"], None)
+            original, _ = self.commands[cid]
             failed = self.message("ack", **state, command_id=cid, result="FAILED", reason=reason)
             self.commands[cid] = original, failed
             self.enqueue(failed)

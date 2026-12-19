@@ -221,3 +221,10 @@ MQTT v1.1 的 event 只接受實收旗標為布林 false 的封包。這是傳�
 - **L03（R6，T20～T23）**　映射 B 同時戳同值不累計，異值中止候選低光段，該時戳重讀仍不可用。若衝突發生於剛達標的採樣，撤回這筆 S2 候選。由較新有效樣本重新累積，S1 及實際致動不受影響，正式備援維持 S0。
 
 修正前提交 `f459ac5`。重建 runner 後依上方環境跑 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_l01_l03.py -v` 及 `node --test tests/core/line.test.cjs`。原版 Python 含子案例 5 次失敗、JS 2 項失敗。完整核心測試會一併呼叫 JS 測試。
+
+## 第八次審查 M01、M02（R6、R7，T09、T10、T12、T13、T15、T24、T28）
+
+- M01　Session 先撤下同輪所有被失敗結果取代的 ACCEPTED，依序排入事件、失敗 ACK。維持 8192 bytes 的待送 JSON 上限。空間不足時，事件可依入列順序撤下必要數量的 ACK 傳輸副本，保留原命令及最新結果供同一開機以原封包重查。遲到的舊 PUBACK 不得刪除新版結果。缺少旗標等拒絕回覆依既有規則不占用命令 ID。若移除 ACK 仍放不下，保留原佇列、記錄缺口。超載撤下或未排入的封包均列入 losses，心跳以 OUTBOX_GAP 提示。無法保證無限斷線的完整性。
+- M02　Monitor 同輪先發動作失敗、燈具鎖定，主光獨立開案。通知比對同 boot、有效時間、原因、目標、光學回饋與原始序號，可反序到達。舊序列差 2 需已收到對應主光 DEGRADED 的同輪證據，證據未到不猜測、不壓掉告警。事件仍各自留存。C 需匯入新生成的 D 子流程才能套用。
+
+修正前測試提交 `aadb845`。重建 runner 後執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_m01_m02.py -v` 與 `node --test tests/core/line.test.cjs`。涵蓋 14、17、19 筆及 8192／16384 bytes 對照、遲到確認、無關 ACK、拒絕回覆、重連、逐筆結果重查、自動和手動多重故障、亂序、重送與復發。16384 僅供對照。

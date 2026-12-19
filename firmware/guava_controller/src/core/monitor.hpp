@@ -124,9 +124,10 @@ public:
                     ok?"OPTICAL_MATCH":i.feedback_due?lamp_reason:"SUPERSEDED",2});
             action_={};
         }
+        // 燈具保護緊接同輪動作失敗，主光故障仍獨立開案。
         const Definition definitions[fault_count]={
-            {Ambient,"AMBIENT_FAULT","AMBIENT_UNAVAILABLE"},
             {Lamp,"LAMP_FAULT",lamp_reason},
+            {Ambient,"AMBIENT_FAULT","AMBIENT_UNAVAILABLE"},
             {Time,"TIME_FAULT","CLOCK_INVALID"},
             {Offline,"OFFLINE","LINK_DOWN"},
             {Official,"CWA_FAULT","CWA_UNAVAILABLE"},

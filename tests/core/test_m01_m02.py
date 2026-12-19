@@ -1,5 +1,6 @@
 """第八次審查：無 PUBACK 的待送壓力與同輪多重故障。"""
 from itertools import permutations
+from dataclasses import replace
 import json
 import unittest
 
@@ -49,9 +50,29 @@ class DeliveryTests(unittest.TestCase):
                         s.puback(seq)
                     self.assertEqual(s.pending, pending)
                     self.assertFalse(set(old).intersection(pending))
+                    losses = s.losses
                     d.tick(6, online=False)
                     d.tick(7)
-                    self.assertTrue(set(pending).issubset({x["seq"] for x in d.messages}))
+                    replayed = {x["seq"]: x for x in d.messages}
+                    displaced = pending.keys() - replayed.keys()
+                    self.assertEqual(s.losses-losses, len(displaced))
+                    if capacity == 16384:
+                        self.assertFalse(displaced)
+                    else:
+                        self.assertEqual(d.messages[-2]["error"], "OUTBOX_GAP")
+                    for seq, packet in pending.items():
+                        original = json.loads(packet.raw)
+                        if seq in displaced:
+                            self.assertEqual(original["kind"], "ack")
+                            self.assertEqual(s.commands[original["command_id"]][1], original)
+                        else:
+                            self.assertEqual(replayed[seq], original)
+                    self.assertCountEqual([(e["event_type"], e["phase"]) for e in d.messages
+                                           if e["kind"] == "event" and e["seq"] not in pending],
+                                          [("LAMP_OFF", "CONFIRMED"), ("OFFLINE", "DEGRADED"),
+                                           ("OFFLINE", "RECOVERED")])
+                    self.assertLessEqual(sum(len(p.raw) for p in d.batch
+                                             if json.loads(p.raw)["kind"] in ("event", "ack")), capacity)
                     self.assertEqual(len([j for j in notices(d, events(d)) if j["level"] == "CRITICAL"]), 1)
                     for cmd in reversed(commands):
                         final, = d.tick(8, cmd)
@@ -76,6 +97,20 @@ class DeliveryTests(unittest.TestCase):
         for cmd in cmds:
             self.assertEqual(d.tick(7, cmd)[0]["result"], "ACCEPTED")
         self.assertEqual(d.state.calls, 3)
+
+    def test_m01_rejection_burst_does_not_hide_fault(self):
+        d = self.device()
+        d.start()
+        for n in range(19):
+            ack, = d.tick(1, replace(d.command(n=n), retain=True), confirm=False)
+            self.assertEqual(ack["result"], "REJECTED")
+        self.assertFalse(d.session.commands)
+        d.tick(2, d.command(n=26), confirm=False)
+        d.tick(6, confirm=False)
+        self.assertEqual([e["event_type"] for e in events(d)],
+                         ["LAMP_ON", "LAMP_ON", "LAMP_FAULT", "LAMP_OFF"])
+        self.assertEqual(d.messages[-2]["error"], "OUTBOX_GAP")
+        self.assertEqual((d.state.on, d.state.calls), (0, 3))
 
     def test_m02_simultaneous_and_redelivery(self):
         for manual in (False, True):

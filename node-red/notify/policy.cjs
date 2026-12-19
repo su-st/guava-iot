@@ -107,6 +107,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         !state.status.active.includes(id);
     state.incidents[incident] = {type,rev,phase,closed:closed || unresolved,start:m.started_at,
         id,seq:m.seq,boot:m.boot_id,strategy:m.control_strategy,unresolved,commandId:m.command_id,
+        at:m.timestamp,feedback:m.lamp_feedback,command:m.lamp_command,
         origin:previous?.origin ?? mode, reason:previous?.reason ?? m.decision_reason};
     if (unresolved) {
         cancel(incident);
@@ -126,16 +127,22 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
     // Monitor 同輪依序產生動作逾時和保護鎖事件。保留兩筆事件，只推一次。
     const last = state.lampFailure;
     if (phase === 'FAILED' && (lamp || type === 'LAMP_FAULT') && m.time_valid) {
-        // 手動命令逾時時，會話在兩事件之間另發一筆 FAILED ACK。
-        if (last && last.lamp !== lamp && (last.seq+1 === m.seq ||
-            (last.commandId && last.lamp && last.seq+2 === m.seq)) &&
+        // 以原始序號辨認動作在前、鎖定在後，兩者可亂序到達。
+        // 舊版中間可能夾一筆主光異常，需有同輪證據，不能只憑序號差合併。
+        const actionSeq=lamp ? m.seq : last?.seq;
+        const lockSeq=lamp ? last?.seq : m.seq;
+        const paired=lockSeq===actionSeq+1 || (lockSeq===actionSeq+2 &&
+            Object.values(state.incidents).some(x=>x.boot===m.boot_id &&
+                x.seq===actionSeq+1 && x.type==='AMBIENT_FAULT' && x.phase==='DEGRADED' &&
+                x.at===m.timestamp && x.feedback===m.lamp_feedback && x.command===m.lamp_command));
+        if (last && last.lamp !== lamp && paired &&
             last.at === m.timestamp && last.reason === m.decision_reason &&
             last.feedback === m.lamp_feedback && last.command === m.lamp_command) {
             state.incidents[incident].mergedInto=last.key;
             state.lampFailure=null;
             return skip('MERGED');
         }
-        state.lampFailure={lamp,key,seq:m.seq,commandId:m.command_id,at:m.timestamp,reason:m.decision_reason,
+        state.lampFailure={lamp,key,seq:m.seq,at:m.timestamp,reason:m.decision_reason,
             feedback:m.lamp_feedback,command:m.lamp_command};
     }
     const level = recovered ? 'RECOVERY' : lamp && phase === 'CONFIRMED' ? 'INFO' :
