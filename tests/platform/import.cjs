@@ -8,7 +8,8 @@ assert.deepEqual(flows,[...notify,...platform]);
 assert.equal(new Set(flows.map(n=>n.id)).size,flows.length);
 const dir=fs.mkdtempSync(path.resolve(".venv/nr-check-"));
 // 測試副本：Broker 不自動連線（維持離線），入庫寫到暫存資料庫
-const testFlows=flows.map(n=>n.type==="mqtt-broker"?{...n,autoConnect:false}
+// Dashboard 需要 HTTP 伺服器，離線測試不載入 ui-* 節點（改以 start.ps1 實際啟動驗證）
+const testFlows=flows.filter(n=>!n.type.startsWith("ui-")).map(n=>n.type==="mqtt-broker"?{...n,autoConnect:false}
  :n.type==="daemon"?{...n,args:n.args+" --db "+path.join(dir,"ingest.sqlite").replace(/\\/g,"/")}:n);
 fs.writeFileSync(path.join(dir,"flows.json"),JSON.stringify(testFlows));
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));

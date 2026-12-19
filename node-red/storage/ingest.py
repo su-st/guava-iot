@@ -9,6 +9,7 @@
 - 僅支援 simulation，正式 topic 與實測資料不在此版範圍。無網路連線。
 """
 import argparse, base64, json, sqlite3, sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 # daemon 節點無法設定 PYTHONPATH，自行加入專案根目錄以載入 contracts
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -17,6 +18,7 @@ from contracts.v1.validate import SIM, Receiver, time
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 DEFAULT_DB = Path("data/simulated/output/platform.sqlite")
+TPE = timezone(timedelta(hours=8))
 RAW_KEEP = 8192  # 拒收原文最多保留的 bytes，避免異常大包塞爆資料庫
 
 
@@ -86,16 +88,20 @@ def result(topic, m, stored):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", default=str(DEFAULT_DB))
+    ap.add_argument("--clock", choices=("sim", "real"), default="sim",
+                    help="sim：config/simulation.json 固定時間（測試）；real：本機時鐘（Node-RED 即時展示）")
     args = ap.parse_args(argv)
-    # 模擬模式依 config/simulation.json 固定時間驗證，與契約測試一致
-    now = time(SIM["now"])
     db, receiver = connect(args.db), Receiver()
+    if args.clock == "sim":
+        clock = lambda: time(SIM["now"])
+    else:  # 命令期限與排程有效期以收到當下的本機時間判斷，固定 +08:00
+        clock = lambda: datetime.now(TPE).replace(microsecond=0)
     # Windows 預設 cp950 與 \r\n；固定 UTF-8 與 \n，Node-RED 才能正確逐行切分
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     stdin = open(sys.stdin.fileno(), encoding="utf8", closefd=False)
     for line in stdin:
         if line.strip():
-            sys.stdout.write(json.dumps(handle(db, receiver, line, now), ensure_ascii=False) + "\n")
+            sys.stdout.write(json.dumps(handle(db, receiver, line, clock()), ensure_ascii=False) + "\n")
             sys.stdout.flush()
     db.close()
 

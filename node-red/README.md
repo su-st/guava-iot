@@ -19,4 +19,10 @@ npm.cmd install --prefix .venv/nr --no-audit --no-fund --ignore-scripts node-red
 
 改流程：編修 platform.json 後執行 `.venv\Scripts\python.exe node-red/merge.py` 重產 flows.json（D 子流程在前），再跑 import.cjs。import.cjs 的測試副本關閉 Broker 自動連線、入庫寫暫存資料庫，維持離線。
 
-TODO C：入庫成功的 event 接 D 子流程（取代測試路由）、Dashboard 2.0 頁面、命令持久化 command_seq、實測模式改用可信接收時間。
+## C Dashboard 與模擬裝置
+
+Dashboard 2.0 網址 http://127.0.0.1:1880/dashboard （只在本機）。「總覽」頁兩區：即時監測（缺值顯示未知、照度無模型顯示未校正、超過 60 秒標可能失聯）、燈具控制（按鈕只發 command，顯示 SENT → ACCEPTED → APPLIED，30 秒無回應標逾時未確認，不自動反向操作；遲到 ACK 不覆蓋目前狀態）。即時執行時 ingest.py 用 `--clock real` 依本機時間驗證命令期限；單元測試仍用 simulation.json 固定時間。
+
+分頁「C 模擬裝置」是無硬體時的展示用 ESP32：每 10 秒 telemetry、上線 status，收到 command 回 ACCEPTED 再 APPLIED。只用 guava/sim/esp01/*，資料標 simulation，畫面標「模擬資料，非實測」。實機接上後停用此分頁。command_seq 以毫秒時間遞增，重啟後仍大於舊值。
+
+TODO C：入庫成功的 event 接 D 子流程（取代測試路由）、日落校正／歷史與節能／異常通知三區、CSV 匯出、實測模式可信時間來源。

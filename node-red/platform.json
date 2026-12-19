@@ -163,7 +163,7 @@
     "z": "c100000000000000",
     "name": "ingest.py",
     "command": ".venv/Scripts/python.exe",
-    "args": "node-red/storage/ingest.py",
+    "args": "node-red/storage/ingest.py --clock real",
     "autorun": true,
     "cr": true,
     "redo": true,
@@ -199,7 +199,8 @@
     "y": 100,
     "wires": [
       [
-        "c100000000000006"
+        "c100000000000006",
+        "c200000000000020"
       ],
       [
         "c100000000000007"
@@ -246,6 +247,484 @@
     "targetType": "msg",
     "x": 660,
     "y": 180,
+    "wires": []
+  },
+  {
+    "id": "c200000000000000",
+    "type": "tab",
+    "label": "C Dashboard",
+    "disabled": false,
+    "info": "Dashboard 2.0：即時監測、燈具控制。網址 http://127.0.0.1:1880/dashboard"
+  },
+  {
+    "id": "c200000000000001",
+    "type": "ui-base",
+    "name": "芭樂園平台",
+    "path": "/dashboard",
+    "appIcon": "",
+    "includeClientData": true,
+    "acceptsClientConfig": [
+      "ui-notification",
+      "ui-control"
+    ],
+    "showPathInSidebar": false,
+    "headerContent": "page",
+    "navigationStyle": "default",
+    "titleBarStyle": "default",
+    "showReconnectNotification": true,
+    "notificationDisplayTime": 1,
+    "showDisconnectNotification": true,
+    "allowInstall": false,
+    "allowDebugView": false
+  },
+  {
+    "id": "c200000000000002",
+    "type": "ui-theme",
+    "name": "芭樂園綠",
+    "colors": {
+      "surface": "#475844",
+      "primary": "#475844",
+      "bgPage": "#fcf7f0",
+      "groupBg": "#ffffff",
+      "groupOutline": "#dedcca"
+    },
+    "sizes": {
+      "density": "default",
+      "pagePadding": "12px",
+      "groupGap": "12px",
+      "groupBorderRadius": "8px",
+      "widgetGap": "12px"
+    }
+  },
+  {
+    "id": "c200000000000003",
+    "type": "ui-page",
+    "name": "總覽",
+    "ui": "c200000000000001",
+    "path": "/overview",
+    "icon": "home",
+    "layout": "grid",
+    "theme": "c200000000000002",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "3"
+      },
+      {
+        "name": "Tablet",
+        "px": "576",
+        "cols": "6"
+      },
+      {
+        "name": "Small Desktop",
+        "px": "768",
+        "cols": "9"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 1,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "c200000000000004",
+    "type": "ui-group",
+    "name": "即時監測",
+    "page": "c200000000000003",
+    "width": "6",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000005",
+    "type": "ui-group",
+    "name": "燈具控制",
+    "page": "c200000000000003",
+    "width": "6",
+    "height": "1",
+    "order": 2,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000020",
+    "type": "function",
+    "z": "c200000000000000",
+    "name": "平台狀態",
+    "func": "// 依入庫成功的訊息更新兩個區塊；遲到 ACK 只歸原單，不覆蓋目前狀態\nconst st = context.get('st') || { telemetry: null, status: null, received: null };\nconst c = context.get('ctl') || { mode: null, lamp_command: null, lamp_feedback: null, cmd: null };\nconst now = Date.now();\nif (msg.topic === 'ui/command') {\n    c.cmd = Object.assign({ sent: now }, msg.payload);\n} else if (msg.topic === 'tick') {\n    if (c.cmd && (c.cmd.stage === 'SENT' || c.cmd.stage === 'ACCEPTED') && now - c.cmd.sent > 30000) c.cmd.stage = 'TIMEOUT';\n} else {\n    const r = msg.payload, m = r.message;\n    if (r.kind === 'telemetry') {\n        st.telemetry = m; st.received = now;\n        global.set('device_boot', m.boot_id);\n        if (!c.cmd || c.cmd.stage === 'APPLIED' || c.cmd.stage === 'TIMEOUT' || c.cmd.stage === 'REJECTED' || c.cmd.stage === 'FAILED')\n            Object.assign(c, { mode: m.mode, lamp_command: m.lamp_command, lamp_feedback: m.lamp_feedback });\n    } else if (r.kind === 'status') {\n        st.status = m; st.received = now;\n        global.set('device_boot', m.online ? m.boot_id : null);\n    } else if (r.kind === 'ack') {\n        if (c.cmd && c.cmd.command_id === m.command_id) {\n            c.cmd.stage = m.result; c.cmd.reason = m.reason;\n            Object.assign(c, { mode: m.mode, lamp_command: m.lamp_command, lamp_feedback: m.lamp_feedback });\n        }\n    } else return null;\n}\ncontext.set('st', st); context.set('ctl', c);\nreturn [{ payload: st }, { payload: c }];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 100,
+    "wires": [
+      [
+        "c200000000000021"
+      ],
+      [
+        "c200000000000022"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000021",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000004",
+    "page": "",
+    "ui": "",
+    "name": "即時監測卡",
+    "order": 1,
+    "width": "6",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div>\n  <div class=\"gv-grid\">\n    <div v-for=\"r in rows\" :key=\"r.k\" class=\"gv-cell\">\n      <div class=\"gv-label\">{{ r.k }}</div>\n      <div class=\"gv-val\" :class=\"{ 'gv-unknown': r.unknown }\">{{ r.v }}</div>\n    </div>\n  </div>\n  <div class=\"gv-foot\" :class=\"{ 'gv-warn': stale }\">最後更新：{{ last }}（{{ age }}）</div>\n  <div class=\"gv-tag\" v-if=\"sim\">模擬資料，非實測</div>\n </div>\n</template>\n<script>\nexport default {\n  data() { return { now: Date.now() } },\n  mounted() { this.timer = setInterval(() => { this.now = Date.now() }, 1000) },\n  unmounted() { clearInterval(this.timer) },\n  computed: {\n    s() { return (this.msg && this.msg.payload) || {} },\n    t() { return this.s.telemetry || {} },\n    sim() { return this.t.data_source === 'simulation' },\n    rows() {\n      const t = this.t, st = this.s.status\n      const v = (x, u = '') => (x === null || x === undefined) ? null : String(x) + u\n      const row = (k, x) => ({ k, v: x == null ? '未知' : x, unknown: x == null })\n      const lux = t.kind ? (t.lux_estimate_valid ? v(t.ambient_lux_estimated, ' lx') : '未校正（僅 ADC）') : null\n      const strat = { NORMAL: '正常', S0: '備援 S0', SAFE_OFF: '安全關閉' }\n      return [\n        row('裝置連線', st ? (st.online ? '上線' : '離線') : null),\n        row('環境光 ADC', v(t.ambient_raw)),\n        row('估算照度', lux),\n        row('溫度', v(t.temperature_c, ' °C')),\n        row('空氣濕度', v(t.humidity_pct, ' %')),\n        row('土壤 ADC', v(t.soil_raw)),\n        row('控制策略', t.control_strategy ? (strat[t.control_strategy] || t.control_strategy) : null),\n        row('時間來源', t.kind ? (t.time_valid ? t.time_source : '時間無效') : null)\n      ]\n    },\n    last() { return this.s.received ? new Date(this.s.received).toLocaleTimeString('zh-TW', { hour12: false }) : '尚無資料' },\n    sec() { return this.s.received ? Math.max(0, Math.round((this.now - this.s.received) / 1000)) : null },\n    stale() { return this.sec !== null && this.sec > 60 },\n    age() { return this.sec === null ? '—' : (this.stale ? this.sec + ' 秒前，可能失聯' : this.sec + ' 秒前') }\n  }\n}\n</script>\n<style>\n.gv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }\n.gv-cell { background: #f1f0e6; border-radius: 8px; padding: 8px 12px; }\n.gv-label { font-size: 13px; color: #6b7258; }\n.gv-val { font-size: 22px; font-weight: 600; color: #2f3b2c; }\n.gv-unknown { color: #9a9a8c; font-weight: 400; }\n.gv-foot { margin-top: 10px; font-size: 13px; color: #6b7258; }\n.gv-warn { color: #b3261e; font-weight: 600; }\n.gv-tag { margin-top: 6px; display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #fff3cd; color: #7a5b00; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 560,
+    "y": 80,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000022",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000005",
+    "page": "",
+    "ui": "",
+    "name": "燈具狀態卡",
+    "order": 1,
+    "width": "6",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div>\n  <div class=\"gc-row\">\n    <div class=\"gc-box\"><div class=\"gc-label\">模式</div><div class=\"gc-val\">{{ modeText }}</div></div>\n    <div class=\"gc-box\"><div class=\"gc-label\">控制端要求</div><div class=\"gc-val\">{{ lamp(c.lamp_command) }}</div></div>\n    <div class=\"gc-box\"><div class=\"gc-label\">燈旁回饋（實際）</div><div class=\"gc-val\" :class=\"fbClass\">{{ lamp(c.lamp_feedback) }}</div></div>\n  </div>\n  <div class=\"gc-mismatch\" v-if=\"mismatch\">注意：要求與實際回饋不一致</div>\n  <div class=\"gc-cmd\" v-if=\"cmd\">\n    最近命令：<b>{{ opText[cmd.operation] || cmd.operation }}</b>（{{ cmd.command_id }}）\n    <span class=\"gc-stage\" :class=\"'st-' + cmd.stage\">{{ stageText }}</span>\n  </div>\n  <div class=\"gc-cmd\" v-else>尚未送出命令。按鈕只送出請求，以 ESP32 回應與燈旁回饋為準。</div>\n </div>\n</template>\n<script>\nexport default {\n  data() { return { opText: { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' } } },\n  computed: {\n    c() { return (this.msg && this.msg.payload) || {} },\n    cmd() { return this.c.cmd },\n    modeText() { return { AUTO: '自動', MANUAL: '手動' }[this.c.mode] || '未知' },\n    mismatch() { const a = this.c.lamp_command, b = this.c.lamp_feedback; return (a === 'ON' || a === 'OFF') && (b === 'ON' || b === 'OFF') && a !== b },\n    fbClass() { return { 'gc-on': this.c.lamp_feedback === 'ON' } },\n    stageText() {\n      const s = this.cmd.stage\n      const map = { SENT: '已送出，等待 ACK', ACCEPTED: 'ACCEPTED 已受理', APPLIED: 'APPLIED 已執行', REJECTED: 'REJECTED 被拒絕', FAILED: 'FAILED 執行失敗', TIMEOUT: '逾時未確認（不自動反向操作）', NO_DEVICE: '裝置未上線，未送出' }\n      return (map[s] || s) + (this.cmd.reason ? '：' + this.cmd.reason : '')\n    }\n  },\n  methods: { lamp(x) { return { ON: '亮', OFF: '滅', UNKNOWN: '未知', PENDING: '確認中' }[x] || '未知' } }\n}\n</script>\n<style>\n.gc-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }\n.gc-box { background: #f1f0e6; border-radius: 8px; padding: 8px 12px; }\n.gc-label { font-size: 13px; color: #6b7258; }\n.gc-val { font-size: 22px; font-weight: 600; color: #2f3b2c; }\n.gc-on { color: #2e7d32; }\n.gc-mismatch { margin-top: 8px; color: #b3261e; font-weight: 600; }\n.gc-cmd { margin-top: 10px; font-size: 14px; color: #2f3b2c; }\n.gc-stage { margin-left: 6px; padding: 2px 8px; border-radius: 10px; background: #e8eadf; }\n.st-APPLIED { background: #d7f0d9; } .st-REJECTED, .st-FAILED, .st-TIMEOUT, .st-NO_DEVICE { background: #fde2e0; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 560,
+    "y": 140,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000023",
+    "type": "inject",
+    "z": "c200000000000000",
+    "name": "每 5 秒檢查逾時",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "5",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "tick",
+    "x": 140,
+    "y": 160,
+    "wires": [
+      [
+        "c200000000000020"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000030",
+    "type": "ui-button",
+    "z": "c200000000000000",
+    "group": "c200000000000005",
+    "name": "手動開燈",
+    "label": "手動開燈",
+    "order": 2,
+    "width": "2",
+    "height": "1",
+    "emulateClick": false,
+    "tooltip": "",
+    "color": "",
+    "bgcolor": "",
+    "className": "",
+    "icon": "",
+    "iconPosition": "left",
+    "payload": "ON",
+    "payloadType": "str",
+    "topic": "",
+    "topicType": "str",
+    "buttonColor": "",
+    "textColor": "",
+    "iconColor": "",
+    "enableClick": true,
+    "enablePointerdown": false,
+    "pointerdownPayload": "",
+    "pointerdownPayloadType": "str",
+    "enablePointerup": false,
+    "pointerupPayload": "",
+    "pointerupPayloadType": "str",
+    "x": 130,
+    "y": 240,
+    "wires": [
+      [
+        "c200000000000040"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000031",
+    "type": "ui-button",
+    "z": "c200000000000000",
+    "group": "c200000000000005",
+    "name": "手動關燈",
+    "label": "手動關燈",
+    "order": 3,
+    "width": "2",
+    "height": "1",
+    "emulateClick": false,
+    "tooltip": "",
+    "color": "",
+    "bgcolor": "",
+    "className": "",
+    "icon": "",
+    "iconPosition": "left",
+    "payload": "OFF",
+    "payloadType": "str",
+    "topic": "",
+    "topicType": "str",
+    "buttonColor": "",
+    "textColor": "",
+    "iconColor": "",
+    "enableClick": true,
+    "enablePointerdown": false,
+    "pointerdownPayload": "",
+    "pointerdownPayloadType": "str",
+    "enablePointerup": false,
+    "pointerupPayload": "",
+    "pointerupPayloadType": "str",
+    "x": 130,
+    "y": 280,
+    "wires": [
+      [
+        "c200000000000040"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000032",
+    "type": "ui-button",
+    "z": "c200000000000000",
+    "group": "c200000000000005",
+    "name": "返回自動",
+    "label": "返回自動",
+    "order": 4,
+    "width": "2",
+    "height": "1",
+    "emulateClick": false,
+    "tooltip": "",
+    "color": "",
+    "bgcolor": "",
+    "className": "",
+    "icon": "",
+    "iconPosition": "left",
+    "payload": "AUTO",
+    "payloadType": "str",
+    "topic": "",
+    "topicType": "str",
+    "buttonColor": "",
+    "textColor": "",
+    "iconColor": "",
+    "enableClick": true,
+    "enablePointerdown": false,
+    "pointerdownPayload": "",
+    "pointerdownPayloadType": "str",
+    "enablePointerup": false,
+    "pointerupPayload": "",
+    "pointerupPayloadType": "str",
+    "x": 130,
+    "y": 320,
+    "wires": [
+      [
+        "c200000000000040"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000040",
+    "type": "function",
+    "z": "c200000000000000",
+    "name": "建立命令",
+    "func": "// 網頁只提出請求：組 v1.1 command，等 ACK 與燈旁回饋，不在此改燈狀態\nconst op = msg.payload;\nif (!['ON', 'OFF', 'AUTO'].includes(op)) return null;\nconst boot = global.get('device_boot');\nconst iso = d => new Date(d + 8 * 3600e3).toISOString().replace(/\\.\\d{3}Z$/, '+08:00');\nconst ms = Date.now();\nconst seq = Math.max(ms, (context.get('seq') || 0) + 1);  // 毫秒遞增，重啟後仍大於舊值\ncontext.set('seq', seq);\nconst id = 'c-' + seq;\nif (!boot) return [null, { topic: 'ui/command', payload: { command_id: id, operation: op, stage: 'NO_DEVICE' } }];\nconst cmd = {\n    schema_version: '1.1', device_id: 'esp01', site_id: 'sim-site', data_source: 'simulation',\n    boot_id: 'host-1', seq: seq, timestamp: iso(ms), time_valid: true, target_boot_id: boot,\n    command_id: id, command_seq: seq, operation: op, expires_at: iso(ms + 30000),\n    lease_until: op === 'AUTO' ? null : iso(ms + 600000), kind: 'command'\n};\nreturn [\n    { topic: 'guava/sim/esp01/command', payload: JSON.stringify(cmd), qos: 1, retain: false },\n    { topic: 'ui/command', payload: { command_id: id, operation: op, stage: 'SENT' } }\n];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 280,
+    "wires": [
+      [
+        "c200000000000041"
+      ],
+      [
+        "c200000000000020"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000041",
+    "type": "mqtt out",
+    "z": "c200000000000000",
+    "name": "發布命令",
+    "topic": "",
+    "qos": "1",
+    "retain": "false",
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": "c100000000000001",
+    "x": 540,
+    "y": 280,
+    "wires": []
+  },
+  {
+    "id": "c300000000000000",
+    "type": "tab",
+    "label": "C 模擬裝置",
+    "disabled": false,
+    "info": "無硬體時的展示用模擬 ESP32：每 10 秒送 telemetry，收到 command 回 ACCEPTED 再 APPLIED。只用 guava/sim/esp01/*，資料標 simulation。實機接上後停用此分頁。"
+  },
+  {
+    "id": "c300000000000001",
+    "type": "inject",
+    "z": "c300000000000000",
+    "name": "每 10 秒遙測",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "10",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "2",
+    "topic": "tick",
+    "x": 140,
+    "y": 80,
+    "wires": [
+      [
+        "c300000000000004"
+      ]
+    ]
+  },
+  {
+    "id": "c300000000000002",
+    "type": "inject",
+    "z": "c300000000000000",
+    "name": "上線狀態",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "1",
+    "topic": "online",
+    "x": 130,
+    "y": 120,
+    "wires": [
+      [
+        "c300000000000004"
+      ]
+    ]
+  },
+  {
+    "id": "c300000000000003",
+    "type": "mqtt in",
+    "z": "c300000000000000",
+    "name": "收命令",
+    "topic": "guava/sim/esp01/command",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "c100000000000001",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 120,
+    "y": 160,
+    "wires": [
+      [
+        "c300000000000004"
+      ]
+    ]
+  },
+  {
+    "id": "c300000000000004",
+    "type": "function",
+    "z": "c300000000000000",
+    "name": "模擬 ESP32",
+    "func": "// 模擬裝置：無硬體時展示用，只發布 guava/sim/esp01/*，非實測\nconst iso = d => new Date(d + 8 * 3600e3).toISOString().replace(/\\.\\d{3}Z$/, '+08:00');\nconst s = context.get('s') || { mode: 'AUTO', lamp: 'ON', seq: 0, boot: Date.now() };\nconst nextSeq = () => { s.seq = Math.max(Date.now(), s.seq + 1); return s.seq; };\nconst base = () => ({ schema_version: '1.1', device_id: 'esp01', site_id: 'sim-site', data_source: 'simulation',\n    boot_id: 'sim-01', seq: nextSeq(), timestamp: iso(Date.now()), time_valid: true });\nconst pub = (kind, m) => ({ topic: 'guava/sim/esp01/' + kind, payload: JSON.stringify(m), qos: kind === 'telemetry' ? 0 : 1, retain: kind === 'status' });\nlet out = [];\nif (msg.topic === 'tick') {\n    const t = Object.assign(base(), {\n        ambient_health: 'VALID', control_strategy: 'NORMAL',\n        decision_reason: s.mode === 'MANUAL' ? 'MANUAL_LEASE' : 'DARK_CONFIRMED',\n        schedule_valid: true, candidate_s1: null, candidate_s2: null,\n        lamp_command: s.lamp, lamp_feedback: s.lamp, mode: s.mode, config_version: 'sim-c1', schedule_version: 3,\n        uptime_ms: Date.now() - s.boot, firmware_version: 'sim-fw',\n        ambient_raw: 1800 + Math.round(Math.random() * 100), ambient_lux: null, ambient_lux_estimated: null,\n        lux_model_version: null, lux_reference_type: null, lux_estimate_valid: false, ambient_sensor_ok: true,\n        lamp_sensor_raw: s.lamp === 'ON' ? 2800 : 300, lamp_sensor_role: 'LAMP_FEEDBACK', ambient_aux_valid: false,\n        soil_raw: 1750, soil_relative_pct: null, temperature_c: 26, humidity_pct: 78,\n        channel_age_ms: { ambient: 0, lamp: 0, soil: 10, dht: 500 },\n        channel_health: { lamp: 'VALID', soil: 'VALID', dht: 'VALID' },\n        time_source: 'NTP', kind: 'telemetry', normal_source: 'FIELD', calibration_source: 'CWA' });\n    out.push(pub('telemetry', t));\n} else if (msg.topic === 'online') {\n    out.push(pub('status', Object.assign(base(), { online: true, uptime_ms: Date.now() - s.boot,\n        time_source: 'NTP', schedule_version: 3, schedule_valid: true, active_event_ids: [], error: null, kind: 'status' })));\n} else {\n    let c; try { c = JSON.parse(msg.payload); } catch (e) { return null; }\n    if (c.kind !== 'command') return null;\n    const ack = (result, reason) => Object.assign(base(), { command_id: c.command_id, result, reason,\n        mode: s.mode, lamp_command: s.lamp, lamp_feedback: s.lamp, kind: 'ack' });\n    if (c.target_boot_id !== 'sim-01') { node.send([pub('ack', ack('REJECTED', 'WRONG_BOOT'))]); return null; }\n    node.send([pub('ack', ack('ACCEPTED', 'QUEUED'))]);\n    setTimeout(() => {\n        s.mode = c.operation === 'AUTO' ? 'AUTO' : 'MANUAL';\n        s.lamp = c.operation === 'OFF' ? 'OFF' : 'ON';\n        context.set('s', s);\n        node.send([pub('ack', ack('APPLIED', 'DONE'))]);\n    }, 1500);\n}\ncontext.set('s', s);\nreturn out.length ? [out] : null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 120,
+    "wires": [
+      [
+        "c300000000000005"
+      ]
+    ]
+  },
+  {
+    "id": "c300000000000005",
+    "type": "mqtt out",
+    "z": "c300000000000000",
+    "name": "發布模擬資料",
+    "topic": "",
+    "qos": "",
+    "retain": "",
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": "c100000000000001",
+    "x": 540,
+    "y": 120,
     "wires": []
   }
 ]
