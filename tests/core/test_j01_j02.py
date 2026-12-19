@@ -68,6 +68,15 @@ class RetainedEventTests(unittest.TestCase):
             self.rx.accept(packet.raw, packet.topic, mqtt.START, True)
         self.assertFalse(self.rx.events)
 
+    def test_j02_omitted_flag_is_not_live(self):
+        packet = mqtt.Packet(self.rx.topic("event"), mqtt.encode(self.event))
+        with self.subTest(entry="accept"):
+            with self.assertRaisesRegex(ValueError, "retained"):
+                self.rx.accept(packet.raw, packet.topic, mqtt.START)
+        with self.subTest(entry="consume"):
+            self.assertIsNone(self.rx.consume(packet, mqtt.START))
+            self.assertFalse(self.rx.events or self.rx.revision_gaps)
+
     def test_j02_retained_then_live_then_duplicate(self):
         rx, event = self.rx, self.event
         for flag in (True, None, "false", 0):
