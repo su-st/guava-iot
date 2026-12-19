@@ -126,6 +126,26 @@ test('同輪動作失敗與燈具保護鎖只報一次，獨立錯誤仍須通�
     assert.equal(add(s,{...failure,event_id:'cancel',decision_reason:'SUPERSEDED'}).reason,'SUPERSEDED');
 });
 
+test('M02 舊版交錯事件須有主光證據，獨立故障與復發不可被合併',()=>{
+    const failure={...base,phase:'FAILED',seq:8,command_id:null,lamp_command:'OFF',
+        lamp_feedback:'OFF',decision_reason:'FEEDBACK_MISMATCH',control_strategy:'BLOCKED'};
+    const alarm={...failure,event_type:'LAMP_FAULT',event_id:'lock',revision:1,seq:10};
+    const middle={...fault,seq:9,control_strategy:'BLOCKED',lamp_command:'OFF',lamp_feedback:'OFF'};
+    for(const rows of [[failure,middle,alarm],[alarm,middle,failure],[middle,alarm,failure]]) {
+        const s=empty();
+        for(const row of rows) add(s,row);
+        assert.equal(Object.keys(s.jobs).length,2);
+        assert.equal(Object.keys(s.incidents).length,3);
+        assert(add(s,{...failure,event_id:'again',seq:18}).job);
+    }
+    for(const change of [{event_type:'CWA_FAULT'},{seq:7},{lamp_feedback:'ON'}]) {
+        const s=empty();
+        add(s,{...failure,command_id:'c1'});
+        add(s,{...middle,...change});
+        assert(add(s,alarm).job);
+    }
+});
+
 test('未確認不報已亮，逾時須處理，失時不造時間',()=>{
     const s=empty();
     assert(!add(s,{...base,phase:'REQUESTED',revision:1,lamp_feedback:'OFF'}).job);
