@@ -1,0 +1,21 @@
+'use strict';
+// 模擬節點重建，執行實際匯出的初始化程式，沒有新的 MQTT 訊息。
+const assert=require('node:assert/strict');
+const {register}=require('../../node-red/notify/policy.cjs');
+const {build,delays}=require('../../node-red/notify/build.cjs');
+const {mockLine,attempt}=require('../../node-red/notify/line.cjs');
+const base=require('../../contracts/v1/examples/valid/event.json');
+const cfg=require('../../config/simulation.json');
+const state={incidents:{},jobs:{}};
+const {job}=register(state,'guava/sim/esp01/event',base,cfg,require('node:crypto').randomUUID,Date.now()-5000);
+attempt(job,job.created,mockLine(['LOST_RESPONSE']),()=>{},delays);
+let saved=structuredClone(state);
+const context={get:()=>structuredClone(saved),set:(_,v)=>{saved=structuredClone(v);}};
+const log=[];
+const init=new Function('context','node',build([409])[1].initialize);
+for (let n=0;n<2;n++) init(context,{send:m=>log.push(m.payload)});
+assert.equal(log.length,1);
+assert.equal(log[0].retry_key,job.retry_key);
+assert.equal(log[0].body,job.body);
+assert.deepEqual(log[0].attempts.map(a=>a.result),['TIMEOUT',409]);
+assert.equal(log[0].outcome,'API_ACCEPTED');
