@@ -21,6 +21,8 @@ npm.cmd install --prefix .venv/nr --no-audit --no-fund --ignore-scripts node-red
 
 ## C Dashboard 與模擬裝置
 
+啟動、頁面說明、示範流程與常見問題見 [STARTUP.md](STARTUP.md)。
+
 Dashboard 2.0 網址 http://127.0.0.1:1880/dashboard （只在本機）。左側固定側欄七頁，右上主題鈕切換跟隨系統／淺色／深色（存在瀏覽器）。設計規範見 `ui/DESIGN_SYSTEM.md`。
 
 | 頁 | 內容 |
