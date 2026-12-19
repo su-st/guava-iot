@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from jsonschema import ValidationError
 from contracts.v1.validate import SIM, LIMITS, VALIDATOR, Receiver, encode, require, time
-from .snapshot import epoch, fields
+from .snapshot import epoch, fields, has_subsecond
 
 ZONE = time(SIM["now"]).tzinfo
 HEALTH = ("MISSING", "VALID", "SUSPECT", "INVALID", "STALE", "RECOVERING")
@@ -40,33 +40,59 @@ class SimulationHost(Receiver):
         super().__init__(dict(cfg, device_boot=None))
         self.revision_gaps = []
         self.stale_revisions = []
+        self.event_conflicts = []
+
+    @staticmethod
+    def _conflict(event, prior):
+        if prior:
+            for key in ("event_type", "started_at"):
+                if event[key] != prior[key]:
+                    return key
+        phase = event["phase"]
+        previous = prior["phase"] if prior else None
+        if event["event_type"] in ("LAMP_ON", "LAMP_OFF"):
+            if previous not in (None, "REQUESTED") or phase not in ("REQUESTED", "CONFIRMED", "FAILED"):
+                return "phase"
+        elif (phase not in ("DEGRADED", "FAILED", "RECOVERED") or previous == "RECOVERED"
+              or (previous == "FAILED" and phase == "DEGRADED")):
+            return "phase"
+        return None
+
+    def accept(self, raw, topic, now, retained=False):
+        if topic != self.topic("event"):
+            return super().accept(raw, topic, now, retained)
+        return self._event(raw, topic, now, retained, isolate=False)
 
     def consume(self, packet, now):
-        """應用層隔離已知舊修訂，保留缺版範圍；其他契約錯誤照常回報。"""
+        """應用層隔離舊修訂與衝突的新修訂，其他契約錯誤照常回報。"""
         if packet.topic != self.topic("event"):
             return self.accept(packet.raw, packet.topic, now, packet.retain)
-        require(len(packet.raw) <= LIMITS["event"], "size")
-        event = json.loads(packet.raw, object_pairs_hook=unique)
-        if not isinstance(event, dict) or not isinstance(event.get("event_id"), str):
-            return self.accept(packet.raw, packet.topic, now, packet.retain)
-        eid = event["event_id"]
+        return self._event(packet.raw, packet.topic, now, packet.retain, isolate=True)
+
+    def _event(self, raw, topic, now, retained, *, isolate):
+        require(len(raw) <= LIMITS["event"], "size")
+        json.loads(raw.decode("utf8"), object_pairs_hook=unique)
+        # 暫存驗證結果。來源、開機身分與時間語義均通過後，才允許比對及寫入歷史。
+        event = Receiver(self.cfg).accept(raw, topic, now, retained)
+        eid, revision = event["event_id"], event["revision"]
         prior = self.events.get(eid)
         last = prior["revision"] if prior else 0
-        try:
-            accepted = self.accept(packet.raw, packet.topic, now, packet.retain)
-        except ValueError as exc:
-            if (str(exc) != "revision" or not prior or event["revision"] > last or
-                    (event["revision"] == last and event != prior) or
-                    event["started_at"] != prior["started_at"] or
-                    event["event_type"] != prior["event_type"]):
-                raise
-            # 參考端會先拒絕舊版。仍以空歷史驗證時間語義，避免掩蓋其他錯誤。
-            Receiver(self.cfg).accept(packet.raw, packet.topic, now, packet.retain)
-            self.stale_revisions.append((eid, event["revision"], last))
+        if revision <= last:
+            require(isolate and (revision < last or event == prior)
+                    and event["started_at"] == prior["started_at"]
+                    and event["event_type"] == prior["event_type"], "revision")
+            self.stale_revisions.append((eid, revision, last))
             return None
-        if accepted["revision"] > last + 1:
-            self.revision_gaps.append((eid, last + 1, accepted["revision"] - 1))
-        return accepted
+        conflict = self._conflict(event, prior)
+        if conflict:
+            if not isolate:
+                raise ValueError(conflict)
+            self.event_conflicts.append((eid, revision, conflict))
+            return None
+        if isolate and revision > last + 1:
+            self.revision_gaps.append((eid, last + 1, revision - 1))
+        self.events[eid] = event
+        return event
 
     def start_device(self):
         device = Session(self.cfg)
@@ -168,7 +194,7 @@ class Session:
                 self.enqueue(ack)
             else:
                 self.rejection = (msg, "ID_CONFLICT")
-        elif any(msg[k] and time(msg[k]).microsecond for k in ("timestamp","lease_until","expires_at")):
+        elif any(has_subsecond(msg[k]) for k in ("timestamp", "lease_until", "expires_at")):
             self.rejection = (msg, "SUBSECOND_UNSUPPORTED")
         elif not self.now:
             self.rejection = (msg, "NO_CLOCK")

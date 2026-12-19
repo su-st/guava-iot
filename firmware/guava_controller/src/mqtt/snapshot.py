@@ -8,9 +8,13 @@ def epoch(value):
     return int(time(value).timestamp()) if value else 0
 
 
-def schedule_epoch(value):
+def has_subsecond(value):
     # datetime 只保留六位小數。先檢查已驗證的原字串，允許 .000，拒絕任何非零尾數。
-    if value and re.search(r"\.0*[1-9]", value):
+    return value is not None and re.search(r"\.0*[1-9]", value) is not None
+
+
+def schedule_epoch(value):
+    if has_subsecond(value):
         raise ValueError("SUBSECOND_UNSUPPORTED")
     return epoch(value)
 
