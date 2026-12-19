@@ -14,8 +14,22 @@ const fault={...base,event_type:'AMBIENT_FAULT',event_id:'a',phase:'DEGRADED',se
 const recovery={...base,event_type:'AMBIENT_FAULT',event_id:'a',phase:'RECOVERED',severity:'RECOVERY',
     recovered_at:base.timestamp,revision:2,decision_reason:'CLEARED'};
 const empty=()=>({incidents:{},jobs:{}});
-const add=(s,m=fault,route=topic)=>register(s,route,m,cfg,randomUUID,0);
+const add=(s,m=fault,route=topic)=>register(s,route,m,cfg,randomUUID,0,false);
 const text=j=>JSON.parse(j.body).messages[0].text;
+
+test('J02 保留事件或不明旗標不可建案、發送或取消待送工作',()=>{
+    const s=empty();
+    for(const flag of [true,undefined,null,'false',0]) {
+        assert(!register(s,topic,base,cfg,randomUUID,0,flag).job);
+        assert.deepEqual(s,empty());
+    }
+    const {job}=add(s);
+    assert(!register(s,topic,recovery,cfg,randomUUID,1,true).job);
+    assert.equal(job.outcome,'PENDING');
+    assert.equal(add(s,recovery).job.level,'RECOVERY');
+    assert.equal(job.outcome,'SUPERSEDED');
+    assert(!add(s,recovery).job);
+});
 
 test('失時案件只以同次開機的較新即時狀態對帳，保留待查證據',()=>{
     const s=empty();

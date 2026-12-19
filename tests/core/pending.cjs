@@ -7,7 +7,7 @@ const {mockLine,attempt}=require('../../node-red/notify/line.cjs');
 const base=require('../../contracts/v1/examples/valid/event.json');
 const cfg=require('../../config/simulation.json');
 const state={incidents:{},jobs:{}};
-const {job}=register(state,'guava/sim/esp01/event',base,cfg,require('node:crypto').randomUUID,Date.now()-5000);
+const {job}=register(state,'guava/sim/esp01/event',base,cfg,require('node:crypto').randomUUID,Date.now()-5000,false);
 attempt(job,job.created,mockLine(['LOST_RESPONSE']),()=>{},delays);
 let saved=structuredClone(state);
 const context={get:()=>structuredClone(saved),set:(_,v)=>{saved=structuredClone(v);}};

@@ -21,7 +21,8 @@ async function run(){
     for(let n=0;n<60 && !get('debug');n++) await pause(100);
     const log=[];
     get('debug').on('input',m=>log.push(m.payload));
-    const send=payload=>get('function').receive({topic:'guava/sim/esp01/event',payload});
+    const send=(payload,retain=false)=>get('function').receive({topic:'guava/sim/esp01/event',payload,retain});
+    send({...events[0],event_id:'blocked-retained'},true);
     for(const e of events) {
         send(e);
         send(e);
