@@ -228,3 +228,11 @@ MQTT v1.1 的 event 只接受實收旗標為布林 false 的封包。這是傳�
 - M02　Monitor 同輪先發動作失敗、燈具鎖定，主光獨立開案。通知比對同 boot、有效時間、原因、目標、光學回饋與原始序號，可反序到達。舊序列差 2 需已收到對應主光 DEGRADED 的同輪證據，證據未到不猜測、不壓掉告警。事件仍各自留存。C 需匯入新生成的 D 子流程才能套用。
 
 修正前測試提交 `aadb845`。重建 runner 後執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_m01_m02.py -v` 與 `node --test tests/core/line.test.cjs`。涵蓋 14、17、19 筆及 8192／16384 bytes 對照、遲到確認、無關 ACK、拒絕回覆、重連、逐筆結果重查、自動和手動多重故障、亂序、重送與復發。16384 僅供對照。
+
+## 第九次審查 N01（R6、R7，T09、T12、T24、T28）
+
+當事件已占滿 8192 bytes 待送區，Session 只記下仍在案、尚未排入的 FAILED／DEGRADED 序號。沿用 active 的原快照，標記數受核心在案故障數限制，不另建歷史佇列。下次在線控制輪先核對在案狀態，再依 CRITICAL 優先、同級按原序號補排。沿用原事件 ID、修訂、時間與序號，正常 PUBACK 及逾時重送規則不變。反覆等待同一封包不重複計入 losses。
+
+補排前若已恢復、失時換案或主光策略改變，移除舊標記，依本輪結果發送恢復或新快照。保留 OUTBOX_GAP 提示，已結案且先前遺失的動作紀錄不補造。這是本次開機內的補報，不能替代板端持久化或手機收訊驗證。
+
+修正前回歸提交 `2a5e93b`。沿用上方環境重建 runner，執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_n01.py -v`。原版 6 項中含子案例共 4 次失敗，修正後 6/6。驗證 2～5 輪網路切換、正常 PUBACK、部分及完全釋放、遲到確認、逾時重送、解除及切換策略。四輪案例 t=13 保護關閉，釋放空間後 t=14 在原連線收到 LAMP_FAULT 第 1 版，沒有增加致動次數。

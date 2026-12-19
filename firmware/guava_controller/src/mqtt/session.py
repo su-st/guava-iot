@@ -137,6 +137,8 @@ class Session:
         self.commands = {}
         self.renewals = {}  # 待光學確認的事件 ID → 同向續租命令，僅本次開機
         self.active = {}
+        # 只標記未排入的在案故障序號，封包沿用 active，不另存歷史佇列。
+        self.deferred = set()
         self.unresolved = set()
         self.pending = {}
         require(retry_s > 0, "retry")
@@ -190,17 +192,36 @@ class Session:
                     if shortage <= 0:
                         break
             if shortage > 0:
-                self.losses += 1
+                if msg["seq"] not in self.deferred:
+                    self.losses += 1
+                if (msg["kind"] == "event" and msg["phase"] in ("FAILED", "DEGRADED")
+                        and self.active.get(msg["event_id"]) is msg):
+                    self.deferred.add(msg["seq"])
                 return
             for seq in victims:
                 self._withdraw(seq)
             self.losses += len(victims)
         self.pending[msg["seq"]] = packet
+        self.deferred.discard(msg["seq"])
         # 同一指令索取原回覆時，沿用原序號和內容，再次交給傳輸層。
         self.sent.pop(msg["seq"], None)
 
     def publish_failed(self, seq):
         self.sent.pop(seq, None)
+
+    def _retry_faults(self, state):
+        # 先核對本輪核心結果。解除、失時換案或策略變更後不補送過去的現況。
+        if not self.deferred:
+            return
+        current = [event for eid, event in self.active.items()
+                   if event["seq"] in self.deferred
+                   and int(eid.rsplit("-", 1)[1]) in state.open_ids
+                   and not (event["event_type"] == "AMBIENT_FAULT"
+                            and event["control_strategy"] != state.strategy)]
+        self.deferred.intersection_update(event["seq"] for event in current)
+        if self.online:
+            for event in sorted(current, key=lambda e: (e["severity"] != "CRITICAL", e["seq"])):
+                self.enqueue(event)
 
     def puback(self, seq):
         if seq in self.sent:
@@ -342,6 +363,7 @@ class Session:
         # 整輪失效的受理回覆先釋放空間，再排事件，最後才排可重查的失敗回覆。
         for cid, _ in failed_commands:
             self._withdraw(self.commands[cid][1]["seq"])
+        self._retry_faults(s)
         for event in transitions:
             self.enqueue(event)
         for cid, reason in failed_commands:
@@ -364,7 +386,8 @@ class Session:
                     and self.command["operation"] == old["lamp_command"]):
                 self.renewals.setdefault(eid, []).append(key)
             switched = old["event_type"]=="AMBIENT_FAULT" and old["control_strategy"]!=s.strategy
-            resync = self.reconnected and old["seq"] not in self.pending
+            resync = (self.reconnected and old["seq"] not in self.pending
+                      and old["seq"] not in self.deferred)
             if not (switched or resync):
                 continue
             # REQUESTED 只能是第一版。沒有可信起點時亦不能補造新起點。
