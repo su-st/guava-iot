@@ -6,6 +6,7 @@
 #include <string>
 using namespace guava;
 int main(int argc,char** argv) {
+    if (argc==3 && std::string(argv[1])=="--mqtt") return runPlanner(argv[2],true);
     if (argc==3 && std::string(argv[1])=="--planner") return runPlanner(argv[2]);
     if (argc==2 && std::string(argv[1])=="--monitor") return runMonitor();
     if (argc!=1) return 2;

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <iostream>
 #include <type_traits>
+#include <vector>
 
 namespace simulation {
 using namespace guava;
@@ -59,7 +60,7 @@ inline bool parse(Snapshot& s) {
 }
 }
 
-inline int runPlanner(const std::string& folder) {
+inline int runPlanner(const std::string& folder,bool mqtt=false) {
     using namespace simulation;
     if (folder.rfind("solar_",0)!=0 ||
         folder.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_")!=std::string::npos) return 2;
@@ -81,9 +82,17 @@ inline int runPlanner(const std::string& folder) {
     int action;
     bool failed,injected,lit;
     Reference b;
-    while (std::cin>>i.mono>>sync>>i.online>>action>>failed>>injected>>lit
-           >>hw.injected.ambient.value>>b.mapped.value>>b.verified>>b.synchronous>>b.clean) {
+    while (std::cin>>i.mono>>sync>>i.online) {
         const auto now=clock.read(i.mono,sync);
+        if (mqtt) {
+            // 先交回核心時鐘，讓接收端用同一時刻檢查指令及排程。
+            std::cout<<now<<std::endl;
+            int op;
+            if (!(std::cin>>op>>i.cmd.expires>>i.cmd.lease) || op<0 || op>3) return 2;
+            i.cmd.op=static_cast<Operation>(op);
+        }
+        if (!(std::cin>>action>>failed>>injected>>lit>>hw.injected.ambient.value
+              >>b.mapped.value>>b.verified>>b.synchronous>>b.clean)) return 2;
         bool accepted=false;
         if (action==1 || action==2) {
             Snapshot s{};
@@ -100,7 +109,10 @@ inline int runPlanner(const std::string& folder) {
         b.mapped.health=Health::Valid;
         b.mapped.sampled_ms=i.mono*1000;
         const bool before=hw.requested;
-        const auto d=runPlan(monitor,i,now,plan,policy,{4,2},[](Transition){});
+        std::vector<Transition> events;
+        const auto d=runPlan(monitor,i,now,plan,policy,{4,2},[&](Transition e){
+            if (mqtt) events.push_back(e);
+        });
         if (d.on!=before && !hw.requestLamp(d.on,++id)) return 3;
         const auto& state=monitor.state();
         auto stop=state.night_day==(plan.night+28800)/86400 ? state.hard_stop : 0;
@@ -111,7 +123,16 @@ inline int runPlanner(const std::string& folder) {
                  <<' '<<state.faults<<' '<<plan.predictedReady(policy.dark);
         for (auto c:{pair.s1,pair.s2})
             std::cout<<' '<<c.available<<' '<<c.decision<<' '<<c.at<<' '<<c.reason;
-        std::cout<<'\n';
+        if (mqtt) {
+            std::cout<<' '<<d.command_accepted<<' '<<(state.manual!=Operation::None)
+                     <<' '<<static_cast<int>(state.effective)<<' '<<static_cast<int>(i.frame.feedback);
+            std::cout<<':';
+            monitor.visitActive([](uint64_t serial){std::cout<<' '<<serial;});
+            for (const auto& e:events)
+                std::cout<<'|'<<e.incident.serial<<' '<<e.incident.started<<' '<<e.type<<' '
+                         <<e.phase<<' '<<e.severity<<' '<<e.reason<<' '<<e.revision;
+        }
+        std::cout<<std::endl;
     }
     return std::cin.eof()?0:2;
 }

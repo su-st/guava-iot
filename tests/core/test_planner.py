@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from contracts.v1.validate import BASE, SIM, Receiver, encode, load, time
+from firmware.guava_controller.src.mqtt.snapshot import fields
 
 START = time(SIM["now"])
 DAY = START.replace(hour=0, minute=0)
@@ -47,17 +48,7 @@ def pack(m):
     # 獨立驗證每包，再由 C++ 核對實際時鐘、快取版本與可用夜窗。
     r = Receiver()
     r.accept(encode(m), r.topic("schedule"), time(m["timestamp"]))
-    t, c = m["threshold"], m["calibration"]
-    if t["unit"] != "ADC":
-        raise ValueError("unit")
-    values = [m["schedule_version"], epoch(m["updated_at"]), epoch(m["timestamp"]), epoch(m["valid_until"])]
-    for d in m["days"]:
-        values.append(epoch(d["date"]+"T00:00:00+08:00"))
-        values.extend(epoch(d[k]) for k in ("calc_sunrise", "calc_sunset", "cwa_sunrise", "cwa_sunset"))
-    return values + [t["valid_min"], t["on_below"], t["off_above"], t["valid_max"],
-                     int(t["direction"] == "BRIGHTER_LOW"), epoch(c["target_date"]+"T00:00:00+08:00"),
-                     epoch(c["frozen_at"]), epoch(c["predicted_dark"]), epoch(c["predicted_ready"]),
-                     epoch(c["s1_ready"]), c["offset_min"] or 0, int(c["normal_source"] == "FIELD")]
+    return fields(m)
 
 
 def tick(t, sync=0, update=None, restore=False, damaged=False, offline=False, failed=False,

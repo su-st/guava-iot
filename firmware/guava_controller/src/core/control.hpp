@@ -75,6 +75,7 @@ struct Decision {
     const char* strategy;
     const char* normal_source;
     unsigned opened, cleared;
+    bool command_accepted=false;
 };
 inline Decision step(State& s, const Input& i, const Policy& p) {
     if (i.settings_version!=s.settings_version) {
@@ -122,10 +123,11 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
     unsigned old=s.faults;
     s.faults=(failed?Ambient:0u)|(s.locked?Lamp:0u)|(!i.clock?Time:0u)|
         (!i.online?Offline:0u)|(!official?Official:0u)|(!window.usable(i.now)?Schedule:0u);
+    bool accepted=false;
     auto finish=[&](bool on,const char* strategy) {
         s.on=on;
         return Decision{on,strategy,field?"FIELD":official?"CWA":"NONE",
-                        s.faults & ~old, old & ~s.faults};
+                        s.faults & ~old, old & ~s.faults,accepted};
     };
     if (gap || hole || failed || suspect) s.resetLight();
     s.last=i.mono;
@@ -158,13 +160,15 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
         return finish(false,"BLOCKED");
     }
     bool night=window.contains(i.now) && (key!=s.night_day || !s.closed);
-    if (s.manual!=Operation::None && (i.mono>=s.until || i.now>=s.lease || (i.cmd.op==Operation::Auto && i.now<i.cmd.expires))) {
+    accepted=i.cmd.op==Operation::Auto && i.now<i.cmd.expires;
+    if (s.manual!=Operation::None && (i.mono>=s.until || i.now>=s.lease || accepted)) {
         s.on=false; // 回到自動時不可沿用手動開燈的狀態
         s.manual=Operation::None;
     }
     if ((i.cmd.op==Operation::Off || (i.cmd.op==Operation::On && night && s.manual!=Operation::Off)) &&
         i.now<i.cmd.expires && i.now<i.cmd.lease && i.cmd.lease-i.now<=p.max_lease) {
         s.manual=i.cmd.op;
+        accepted=true;
         s.lease=i.cmd.lease;
         s.until=i.mono+(s.lease-i.now);
     }

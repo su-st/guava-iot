@@ -56,6 +56,11 @@ class Monitor {
 public:
     explicit Monitor(State initial={}) : state_(initial) {}
     const State& state() const { return state_; }
+    template<class Visit>
+    void visitActive(Visit visit) const {
+        if (action_.serial) visit(action_.serial);
+        for (const auto& item:open_) if (item.serial) visit(item.serial);
+    }
 
     // 由呼叫端供應已核驗的排程與命令，回傳目標；不接觸 GPIO 或網路。
     template<class Emit>

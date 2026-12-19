@@ -59,3 +59,19 @@ $env:GUAVA_WSL = "1"
 4. Shadows.evaluate 讀取故障注入旗標、命令變更前的燈態、光學回饋、當夜硬截止及已映射 B 樣本。S1 驗算官方基準，S2 還須連續低光。B 驗證、同步或無污染條件不足時回報 S0，燈態分歧後停用該段 B。注入前已亮不回填開燈時間。候選 at 為首次可決策的實際模擬秒，無時刻時傳 null。候選沒有致動介面。
 
 MockDisk 用暫存檔、校驗碼、重讀比對及檔案替換驗證跨程序還原。二進位格式只限同一編譯版本的隔離模擬，沒有跨平台、抗竄改或實際掉電保證。TODO D 將實際校時事件、已驗證 MQTT 封包及場域識別接到上述介面，使用板端版本化儲存與安全狀態還原。需通過異場域拒收、斷電寫入、漂移與斷網實測再核定參數。B 的校正與映射在本批均使用合成輸入，不代表田間準確度。
+
+## 第三階段第三批｜MQTT v1.1 桌面整合
+
+本批涵蓋 R3、R4、R6、R7 的 T03、T05、T08～13、T16、T22、T24 模擬路徑。依 README 重新編譯 runner，並備妥 Python、Node.js 24 及 .venv/nr 內的 MQTT.js 和 mqtt-packet。這兩個套件在本機由 Node-RED 相依套件提供。只跑本批時可執行下列指令。使用 Windows runner 時將 GUAVA_WSL 設成 0。
+
+```powershell
+$env:PYTHONPATH = "."
+$env:GUAVA_WSL = "1"
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_mqtt.py -v
+```
+
+- `src/mqtt/transport.cjs` 使用 MQTT.js 的 MQTT 3.1.1 清潔會話、遺囑、QoS 1 訂閱及發布確認。只允許 guava/sim/ 下的模擬裝置。tests/core/wire.cjs 以記憶體串流模擬 Broker，逐段送入封包，實際編解碼 CONNECT、SUBSCRIBE、PUBLISH、PUBACK，不開網路埠。模擬器與 Python 之間以 Base64 保留原始位元組。
+- `src/mqtt/session.py` 的 Session.cycle 先讀取 C++ LocalClock 結果，每輪最多接一包，無包時繼續控制。驗證 topic、容量、QoS、JSON 重複鍵、Schema、場域及 boot。排程透過 snapshot.fields 送 Planner 再驗。桌面轉接限 ADC、整秒命令、int64 排程版本與單精度可精確表示的整數門檻。config_version 的 JSON 編碼限 128 bytes，避免回傳封包超限。這些是本機轉接限制，未修改共用 Schema。
+- 命令依 command_id 比對完整內容，相同重回最後 ACK，衝突拒絕。過期、超租期、舊序號、保留命令及失時不執行。錯路由或身分只記錯。C++ step 回報實際受理狀態，拒絕白天 ON、保護鎖及手動 OFF 衝突。無網路不排隊命令。Mock 僅回報受理，因此使用 ACCEPTED／REJECTED，獨立光學確認以同一 event_id 的 CONFIRMED 或 FAILED 交接，失敗也更新命令 ACK。尚無驅動完成訊號，不發 APPLIED。
+- ACK 與事件共用 8192 bytes 模擬待送上限，以裝置 seq 對應發布完成回呼。斷線後保留未確認項，重連依原序重發，超限記 OUTBOX_GAP。心跳及遙測只送當下值。無可信起訖的未結案轉入 unresolved，心跳顯示 RECONCILE，禁止偽造恢復時間。未測的感測通道明列 MISSING，候選未注入時為 null。
+- 此版 Python 與 Node.js 僅供桌面模擬，命令歷史、未結事件及待送佇列限本次程序。TODO D 於實板整合時以 ESP-MQTT 連接 C 的測試 Broker，實作限量持久化、重連退避、真實開機識別及驅動完成回呼。需驗證 ACL、斷電不重複致動、遺囑、重送與板端記憶體，實機與 LINE 保持停用。
