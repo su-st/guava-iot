@@ -1,5 +1,26 @@
 'use strict';
 
+// 舊帳本的工作未記 boot，須由原案件核對。找不到依據時不補送。
+function belongsToBoot(state,job,boot) {
+    return state.boot===boot && state.incidents[job.incident]?.boot===boot &&
+        (job.boot===undefined || job.boot===boot);
+}
+
+function bindBoot(state,boot) {
+    if (state.boot!==boot) {
+        state.boot=boot;
+        delete state.status;
+        delete state.lastEventSeq;
+        delete state.lampFailure;
+        for (const item of Object.values(state.incidents)) {
+            if (item.boot!==boot && !item.closed) item.unresolved=true;
+        }
+    }
+    for (const job of Object.values(state.jobs)) {
+        if (job.outcome==='PENDING' && !belongsToBoot(state,job,boot)) job.outcome='RECONCILE';
+    }
+}
+
 // 只處理上游已依 MQTT v1.1 驗證的事件及即時狀態。此函式也會嵌入 Node-RED Function。
 function register(state, topic, m, cfg, uuid, now, retained=true) {
     const skip = reason => ({reason});
@@ -7,17 +28,6 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         topic !== 'guava/sim/'+cfg.device_id+'/'+m.kind ||
         m.schema_version !== '1.1' || m.device_id !== cfg.device_id ||
         m.site_id !== cfg.site_id || m.boot_id !== cfg.device_boot) return skip('ISOLATION');
-    // 僅可信設定可換代。保留歷史案件和工作，序號與同輪合併只在本次開機有效。
-    function bindBoot() {
-        if (state.boot === cfg.device_boot) return;
-        state.boot=cfg.device_boot;
-        delete state.status;
-        delete state.lastEventSeq;
-        delete state.lampFailure;
-        for (const item of Object.values(state.incidents)) {
-            if (item.boot !== state.boot && !item.closed) item.unresolved=true;
-        }
-    }
     const cancel = incident => {
         for (const old of Object.values(state.jobs)) {
             if (old.incident === incident && old.outcome === 'PENDING') old.outcome='SUPERSEDED';
@@ -29,7 +39,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
             !Number.isFinite(Date.parse(m.timestamp)) || !Number.isSafeInteger(m.seq) || m.seq<0 ||
             !Array.isArray(m.active_event_ids) ||
             !m.active_event_ids.every(id=>typeof id==='string' && id)) return skip('STALE');
-        bindBoot();
+        bindBoot(state,cfg.device_boot);
         if (m.seq <= (state.status?.seq ?? -1) || m.seq <= (state.lastEventSeq ?? -1)) return skip('STALE');
         state.status={seq:m.seq,active:m.active_event_ids};
         for (const [key,item] of Object.entries(state.incidents)) {
@@ -87,7 +97,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
     const observed = ['OBSERVED_AFTER_RESTART','OBSERVED_AFTER_SYNC'].includes(m.decision_reason);
     if (type === 'AMBIENT_FAULT' && m.ambient_health === 'SUSPECT' && !recovered && !previous && !observed)
         return skip('SUSPECT');
-    bindBoot();
+    bindBoot(state,cfg.device_boot);
     const mode = m.mode+'/'+m.control_strategy;
     state.lastEventSeq=Math.max(state.lastEventSeq ?? -1,m.seq);
     const closed = recovered || (lamp && phase !== 'REQUESTED');
@@ -170,7 +180,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
     lines.push('建議 '+advice);
     // 新階段先取消仍排隊的舊通知，避免解除後送出舊警告。
     cancel(incident);
-    const job = {key,incident,event_id:id,phase:noticePhase,mqtt_phase:phase,level,recipient_alias:alias,created:now,
+    const job = {key,incident,boot:m.boot_id,event_id:id,phase:noticePhase,mqtt_phase:phase,level,recipient_alias:alias,created:now,
         event_type:type,revision:rev,event_time:m.timestamp,command_id:m.command_id,
         reason:m.decision_reason,strategy:m.control_strategy,feedback:m.lamp_feedback,
         limits:m.limitations,source:m.normal_source,
@@ -179,4 +189,4 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
     state.jobs[key]=job;
     return {job};
 }
-module.exports = {register};
+module.exports = {register,bindBoot,belongsToBoot};

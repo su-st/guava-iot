@@ -135,6 +135,7 @@ class Session:
         self.capacity = capacity
         self.seq = 0
         self.commands = {}
+        self.renewals = {}  # 待光學確認的事件 ID → 同向續租命令，僅本次開機
         self.active = {}
         self.unresolved = set()
         self.pending = {}
@@ -286,6 +287,7 @@ class Session:
                                reason="CORE_ACCEPTED" if s.admitted else "CONTROL_GUARD")
             self.commands[key] = self.command, ack
             self.enqueue(ack)
+        failed_commands = []
         for serial, start, kind, phase, severity, reason, revision in changes:
             eid = f"{self.cfg['device_id']}-{self.cfg['device_boot']}-{serial}"
             previous = self.active.pop(eid, None)
@@ -293,6 +295,11 @@ class Session:
             context = {**detail, **action}
             if previous:
                 linked = previous["command_id"]
+                renewals = self.renewals.pop(eid, ())
+                if phase == "FAILED":
+                    if linked:
+                        failed_commands.append((linked, reason))
+                    failed_commands.extend((cid, reason) for cid in renewals)
                 revision = previous["revision"] + 1
                 if phase=="CONFIRMED" and kind=="LAMP_ON" and (not self.now or s.strategy=="BLOCKED"):
                     # 停控時不能送出與 OFF 相矛盾的 ON 確認，保留對帳缺口。
@@ -310,22 +317,28 @@ class Session:
             if revision == 1:
                 self.active[eid] = event
             self.enqueue(event)
-            if linked and phase=="FAILED":
-                original, prior = self.commands[linked]
-                self.sent.pop(prior["seq"], None)
-                self.pending.pop(prior["seq"], None)
-                failed = self.message("ack", **state, command_id=linked, result="FAILED", reason=reason)
-                self.commands[linked] = original, failed
-                self.enqueue(failed)
+        # 先送同輪動作及保護事件，避免多筆 ACK 拆散需合併的故障通知。
+        for cid, reason in failed_commands:
+            original, prior = self.commands[cid]
+            self.sent.pop(prior["seq"], None)
+            self.pending.pop(prior["seq"], None)
+            failed = self.message("ack", **state, command_id=cid, result="FAILED", reason=reason)
+            self.commands[cid] = original, failed
+            self.enqueue(failed)
         # 缺少可信起訖的案件不能產生 RECOVERED，也不能永久佔用心跳。
         for eid in list(self.active):
             if int(eid.rsplit("-",1)[1]) not in s.open_ids:
                 self.unresolved.add(eid)
+                self.renewals.pop(eid, None)
                 del self.active[eid]
                 continue
             old = self.active[eid]
             if eid not in existing:
                 continue
+            # 只綁定上一輪已存在且本輪仍待確認的同向動作，不新增致動或事件。
+            if (s.admitted and self.command and old["phase"] == "REQUESTED"
+                    and self.command["operation"] == old["lamp_command"]):
+                self.renewals.setdefault(eid, []).append(key)
             switched = old["event_type"]=="AMBIENT_FAULT" and old["control_strategy"]!=s.strategy
             resync = self.reconnected and old["seq"] not in self.pending
             if not (switched or resync):

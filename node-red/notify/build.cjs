@@ -1,5 +1,5 @@
 'use strict';
-const {register} = require('./policy.cjs');
+const {register,bindBoot,belongsToBoot} = require('./policy.cjs');
 const {requestFor,mockLine,attempt} = require('./line.cjs');
 const cfg = require('../../config/simulation.json');
 const delays = [1000,2000]; // 只供模擬
@@ -15,19 +15,22 @@ function execute(msg,context,node,RED,cfg,delays,responses) {
     const state=readLedger(context);
     const {job}=register(state,msg.topic,msg.payload,cfg,uuid,Date.now(),msg.retain);
     context.set('ledger',state);
-    if (job) dispatch(job.key,context,node,delays,responses);
+    if (job) dispatch(job.key,context,node,delays,responses,cfg.device_boot);
 }
-function resume(context,node,delays,responses) {
-    for (const job of Object.values(readLedger(context).jobs)) {
-        if (job.outcome==='PENDING') dispatch(job.key,context,node,delays,responses);
+function resume(context,node,delays,responses,boot) {
+    const state=readLedger(context);
+    bindBoot(state,boot);
+    context.set('ledger',state);
+    for (const job of Object.values(state.jobs)) {
+        if (job.outcome==='PENDING') dispatch(job.key,context,node,delays,responses,boot);
     }
 }
-function dispatch(key,context,node,delays,responses) {
+function dispatch(key,context,node,delays,responses,boot) {
     const receiver=mockLine(responses);
     function run() {
         const latest=readLedger(context);
         const item=latest.jobs[key];
-        if (!item || item.outcome!=='PENDING') return;
+        if (!item || item.outcome!=='PENDING' || !belongsToBoot(latest,item,boot)) return;
         attempt(item,Date.now(),receiver,()=>context.set('ledger',latest),delays);
         if (item.outcome==='PENDING') {
             setTimeout(run, Math.max(1,item.next-Date.now()));
@@ -47,11 +50,13 @@ function build(responses=[],deviceBoot=cfg.device_boot) {
     nodes[0].name='D 智慧通知（僅模擬）';
     nodes[0].info='只接已驗證的 simulation 事件與即時狀態，使用假接收器，無 HTTP 連線。';
     nodes[1].name='分級、去重、追蹤恢復及 LINE 模擬';
-    const functions=[register,requestFor,mockLine,attempt,readLedger,dispatch,execute].map(f=>f.toString());
+    const shared=[belongsToBoot,bindBoot,requestFor,mockLine,attempt,readLedger,dispatch];
+    const functions=[...shared,register,execute].map(f=>f.toString());
     const args = [{...cfg,device_boot:deviceBoot},delays,responses].map(x=>JSON.stringify(x)).join(',');
     nodes[1].func=functions.join('\n')+'\nexecute(msg,context,node,RED,'+args+');\nreturn null;';
-    nodes[1].initialize=[requestFor,mockLine,attempt,readLedger,dispatch,resume]
-        .map(f=>f.toString()).join('\n')+'\nresume(context,node,'+JSON.stringify(delays)+','+JSON.stringify(responses)+');';
+    const initArgs=[delays,responses,deviceBoot].map(x=>JSON.stringify(x)).join(',');
+    nodes[1].initialize=[...shared,resume]
+        .map(f=>f.toString()).join('\n')+'\nresume(context,node,'+initArgs+');';
     return nodes;
 }
 if (require.main === module) {

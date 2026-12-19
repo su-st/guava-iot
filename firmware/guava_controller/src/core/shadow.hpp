@@ -17,10 +17,13 @@ struct Reference {
 class Shadows {
     int64_t night_=0, start_=-1, last_=-1, first_=0, second_=0, version_=0;
     bool segment_=false, already_lit_=false, diverged_=false;
+    float last_value_=0;
+    bool conflicting_=false;
     // 資料中斷只清計時，已受燈光影響的同段樣本不可重新採信。
     void clearWindow() {
         night_=version_=first_=second_=0;
         start_=last_=-1;
+        conflicting_=false;
     }
     Comparison reset(const char* decision,const char* reason) {
         clearWindow();
@@ -66,21 +69,29 @@ public:
         if (!first_ && i.now>=f.s1) first_=i.now;
         Candidate s1=first_ ? Candidate{true,"ON",first_,"S1_READY"} :
                               Candidate{true,"OFF",0,"WAIT_S1"};
-        if (second_) return {s1,{true,"ON",second_,"B_DARK"}};
         const auto& sample=b.mapped;
         const auto ms=sample.sampled_ms;
         const auto gap=int64_t(policy.gap)*1000;
-        if (diverged_ || i.frame.feedback!=Feedback::Off || !b.verified ||
-            !b.synchronous || !b.clean || sample.health!=Health::Valid ||
-            !std::isfinite(sample.value) || sample.value<p.settings.minimum ||
-            sample.value>p.settings.maximum || ms<0 || ms<last_ ||
-            ms>i.mono*1000 || i.mono*1000-ms>gap) {
+        const bool usable=!diverged_ && i.frame.feedback==Feedback::Off && b.verified &&
+            b.synchronous && b.clean && sample.health==Health::Valid &&
+            std::isfinite(sample.value) && sample.value>=p.settings.minimum &&
+            sample.value<=p.settings.maximum && ms>=0 && ms>=last_ &&
+            ms<=i.mono*1000 && i.mono*1000-ms<=gap;
+        // 同時戳異值使該次證據失效，包含剛達標的樣本。重讀原值不能消除衝突。
+        if (usable && ms==last_ && sample.value!=last_value_) {
+            conflicting_=true;
+            second_=0;
+        }
+        if (second_) return {s1,{true,"ON",second_,"B_DARK"}};
+        if (!usable || (conflicting_ && ms==last_)) {
             start_=-1;
             return {s1,{false,"S0",0,"B_UNUSABLE"}};
         }
         if (ms>last_) {
             if (last_>=0 && ms-last_>gap) start_=-1;
             last_=ms;
+            last_value_=sample.value;
+            conflicting_=false;
             if (sample.value>=p.settings.low) start_=-1;
             else if (start_<0) start_=ms;
         }

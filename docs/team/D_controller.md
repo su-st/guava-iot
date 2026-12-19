@@ -213,3 +213,11 @@ MQTT v1.1 的 event 只接受實收旗標為布林 false 的封包。這是傳�
 - K03　傳入 Packet 時須保留實收 QoS 整數，telemetry 用 0，其餘用 1。不可用布林值、浮點數或省略值代替。SimulationHost.consume 先排除保留與不明旗標事件，對通過來源、時間與內容驗證但 QoS 異常的即時事件累加 qos_incident_count，最近 64 筆 (QoS, 事件) 存於 qos_incidents。只在記憶體供診斷，重啟清空，不觸發通知、不占修訂版，同版合法重送可受理。原始 JSON 的 accept 介面不驗證 QoS。聯測時須與 C 核對訂閱 QoS、實收旗標及異常告警處置。
 
 修正前回歸提交為 `055d26f`。依上文重建 runner 後執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_k01_k03.py -v`，共 12 項。原版含子案例共 19 次失敗，修正後全數通過。
+
+## 第七次審查 L01～L03
+
+- **L01（R6、R7，T09、T13）**　同向續租維持可受理。若該輪結束時原動作仍待光學確認，Session 在當次開機內按事件 ID 登記續租 ID。逾時或反向取消時，先交付同輪事件，再將原命令及相關續租的歷史回覆更新為 FAILED，撤下尚待重送的受理 ACK。成功只確認同一個事件，已穩定的續租不新增致動、不虛構 APPLIED。重送只回歷史結果。C 仍須分開呈現受理、動作、租期與最新回饋，防止舊 ACK 覆蓋終態。
+- **L02（通知，T10、T16、T28）**　D 生成的模擬通知節點初始化及換代時使用可信 boot。舊開機或無法核對所屬案件的 PENDING 工作在內部帳本轉為 RECONCILE，保留 UUID、內文、嘗試紀錄，等待人工對帳。每次送出前再核對。舊版未寫 boot 的工作可由原案件核對。相同開機仍可重試。這些欄位只用於模擬帳本，不變更 MQTT。整合時由 C 匯入 D 新生成的節點，勿直接套用靜態範例 boot。
+- **L03（R6，T20～T23）**　映射 B 同時戳同值不累計，異值中止候選低光段，該時戳重讀仍不可用。若衝突發生於剛達標的採樣，撤回這筆 S2 候選。由較新有效樣本重新累積，S1 及實際致動不受影響，正式備援維持 S0。
+
+修正前提交 `f459ac5`。重建 runner 後依上方環境跑 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_l01_l03.py -v` 及 `node --test tests/core/line.test.cjs`。原版 Python 含子案例 5 次失敗、JS 2 項失敗。完整核心測試會一併呼叫 JS 測試。
