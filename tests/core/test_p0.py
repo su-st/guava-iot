@@ -63,18 +63,39 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual((r.on, r.version), (0, 3))
 
     def test_d01_bad_guard(self):
-        for damage in ("missing", "truncated"):
+        for damage in ("missing", "truncated", "checksum", "foreign", "interrupted"):
             with self.subTest(damage=damage):
                 d = self.device()
                 d.stop(d.runloop)
                 guard = d.directory/"guard.bin"
                 if damage == "missing":
                     guard.unlink(missing_ok=True)
+                elif damage == "checksum":
+                    data = bytearray(guard.read_bytes())
+                    data[-1] ^= 1
+                    guard.write_bytes(data)
+                elif damage == "foreign":
+                    other = self.device()
+                    guard.write_bytes((other.directory/"guard.bin").read_bytes())
+                elif damage == "interrupted":
+                    (d.directory/"guard.bin.tmp").write_bytes(b"incomplete")
                 else:
                     guard.write_bytes(b"broken")
                 d.start_runner()
                 d.tick(0, mqtt.incoming(schedule(4)), EPOCH+3, failed=True)
                 self.assertEqual((d.state.on, d.state.strategy), (0, "BLOCKED"))
+                self.assertIn("GUARD_INVALID", [m.get("decision_reason") for m in d.messages])
+
+    def test_d01_write_failure_before_s0(self):
+        d = self.device()
+        # 在隔離目錄內占用暫存檔路徑，迫使本次安全狀態寫入失敗。
+        (d.directory/"guard.bin.tmp").mkdir()
+        d.tick(1, failed=True)
+        self.assertEqual((d.state.on, d.state.calls, d.state.strategy), (0, 1, "BLOCKED"))
+        self.assertIn("GUARD_WRITE_FAILED", [m.get("decision_reason") for m in d.messages])
+        d.restart()
+        d.tick(0, sync=EPOCH+2, failed=True)
+        self.assertEqual((d.state.on, d.state.faults & 2), (0, 2))
 
     def test_d02_boot_off_and_no_retry(self):
         d = self.device()
@@ -91,6 +112,11 @@ class SafetyTests(unittest.TestCase):
                                               for t in (0, 4)])
                 self.assertEqual([s[0] for s in states], [0, 0])
                 self.assertTrue(any(e["event_type"]=="LAMP_FAULT" for e in events))
+
+    def test_d02_boot_first_sample_after_deadline(self):
+        states, events = optical.run([optical.row(5, health="INVALID", feedback="OFF")])
+        self.assertEqual(states[0][:3], (0,0,"BLOCKED"))
+        self.assertIn("FEEDBACK_LATE", [e["decision_reason"] for e in events])
 
     def test_d02_late_first_on(self):
         d = self.device()

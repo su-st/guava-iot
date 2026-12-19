@@ -112,10 +112,11 @@ class MqttTests(unittest.TestCase):
     def test_duplicate_conflict_expiry(self):
         self.start()
         ack, = self.tick(1,command())
+        self.tick(2,lit=True)  # 在期限內確認，61 秒只測過期重送。晚到另由 D02 測試。
         self.assertEqual(self.tick(61,command(),lit=True),[ack])
         conflict, = self.tick(62,command("OFF"),lit=True)
         self.assertEqual(conflict["reason"],"ID_CONFLICT")
-        self.assertEqual(self.state.calls,1)
+        self.assertEqual(self.state.calls,2)  # 開機 OFF 與一次手動 ON
         self.tick(300,lit=True)
         self.assertFalse(self.state.on)
 
@@ -140,7 +141,7 @@ class MqttTests(unittest.TestCase):
                                     (command(n=8,now=EPOCH-60),"STALE"),
                                     (command(n=9,now=EPOCH+60),"STALE")],10):
             self.assertEqual(self.tick(t,p)[0]["reason"],why)
-        self.assertEqual(self.state.calls,0)
+        self.assertEqual(self.state.calls,1)  # 僅開機 OFF
         self.assertRaises(ValueError,Session,dict(SIM,data_source="measured"))
 
     def test_day_and_no_time(self):
@@ -150,7 +151,7 @@ class MqttTests(unittest.TestCase):
         noon = KEY+43200
         self.tick(1,incoming(m),noon)
         self.assertEqual(self.tick(2,command(n=8,now=noon))[0]["reason"],"CONTROL_GUARD")
-        self.assertEqual(self.state.calls,0)
+        self.assertEqual(self.state.calls,1)  # 僅開機 OFF
 
     def test_failed_action_replays_last_result(self):
         self.start()
@@ -210,7 +211,7 @@ class MqttTests(unittest.TestCase):
         rejected, = self.tick(0,command())
         self.tick(1,incoming(schedule()),EPOCH)
         self.assertEqual(self.tick(2,command()),[rejected])
-        self.assertEqual(self.state.calls,0)
+        self.assertEqual(self.state.calls,1)  # 僅開機 OFF
 
     def test_numeric_range_preserves_runner(self):
         self.start()

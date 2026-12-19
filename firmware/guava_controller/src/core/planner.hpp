@@ -24,16 +24,17 @@ public:
             return 0;
         }
         const auto elapsed=mono-origin_;
-        if (base_ && (elapsed>=p.ttl || elapsed>=p.latest-base_)) base_=0;
+        // 過期只停止輸出，保留上次可信錨點供下次同步檢查跳時。
         if (sync) {
-            if (sync<seen_ || (base_ && std::abs(sync-(base_+elapsed))>p.max_jump)) {
+            if (sync<seen_ || (base_ && std::abs((sync-base_)-elapsed)>p.max_jump)) {
                 base_=seen_=0;
                 return 0; // 本輪必須關閉，另一次可信同步才能恢復
             }
             origin_=mono;
             base_=sync;
+        } else if (!base_ || elapsed>=p.ttl || elapsed>=p.latest-base_) {
+            return 0;
         }
-        if (!base_) return 0;
         return seen_=base_+(mono-origin_);
     }
 };
@@ -195,7 +196,9 @@ inline Decision runPlan(Monitor& monitor, Input& i, int64_t now,const Plan& plan
         policy.high=t.high;
         auto& a=i.frame.ambient;
         if (a.health==Health::Valid) {
-            if (a.value<t.minimum || a.value>t.maximum) a.health=Health::Invalid;
+            // 有限值超出模型適用範圍不等於已確認斷線，接續核心的可疑觀察窗。
+            if (!std::isfinite(a.value)) a.health=Health::Invalid;
+            else if (a.value<t.minimum || a.value>t.maximum) a.health=Health::Suspect;
             else if (t.inverted) a.value=t.maximum-a.value+t.minimum;
         }
     }

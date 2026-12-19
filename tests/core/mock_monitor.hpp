@@ -18,6 +18,7 @@ inline int runMonitor() {
     Monitor monitor;
     int h,f;
     uint64_t id=0;
+    if (!hw.requestLamp(false,++id)) return 3;
     while (std::cin>>i.now>>i.mono>>i.clock>>i.online>>i.field.valid>>i.cwa.valid
            >>hw.injected.ambient.value>>h>>hw.injected.ambient.sampled_ms
            >>f>>hw.injected.lamp.sampled_ms) {

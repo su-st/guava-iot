@@ -43,7 +43,12 @@ def run(rows):
     for sample, line in zip(rows, output, strict=True):
         state, *changes = line.split("|")
         on, calls, strategy, source, quality, feedback, faults = state.split()
-        states.append((int(on), int(calls), strategy, HEALTH[int(quality)]))
+        # 既有情境統計運行中的目標變更。先驗證啟動 OFF，再獨立核對每輪增量。
+        previous_on, previous_calls = states[-1][:2] if states else (0, 0)
+        expected = previous_calls + (int(on) != previous_on)
+        if int(calls) != 1 + expected:
+            raise AssertionError((calls, expected, "開機 OFF 與目標變更次數不符"))
+        states.append((int(on), int(calls)-1, strategy, HEALTH[int(quality)]))
         timestamp = iso(sample[0]) if sample[2] else None
         for change in changes:
             serial, start, kind, phase, severity, reason, revision = change.split()

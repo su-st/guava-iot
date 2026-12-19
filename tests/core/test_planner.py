@@ -129,8 +129,11 @@ class PlannerTests(unittest.TestCase):
     def test_fixed_cutoff_and_margin(self):
         for params, end in [({"cutoff": 86410}, KEY+86410),
                             ({"margin": 60}, KEY+86400+6*3600+1800)]:
-            a, b = self.play(tick(0, end-1, schedule(offset=1), failed=True),
-                             tick(1, failed=True, lit=True), **params)
+            # 兩種不同截止政策須分開儲存，否則第一案已關閉的同一夜會阻止第二案。
+            with tempfile.TemporaryDirectory(dir=".venv", prefix="solar_") as folder:
+                self.directory = Path(folder)
+                a, b = self.play(tick(0, end-1, schedule(offset=1), failed=True),
+                                 tick(1, failed=True, lit=True), **params)
             self.assertEqual((a.on, b.on, b.stop, b.s2), (1, 0, end, "OFF"))
 
     def test_source_revocation(self):
@@ -142,12 +145,13 @@ class PlannerTests(unittest.TestCase):
 
     def test_s0_exclusive(self):
         r, = self.play(tick(0, EPOCH, schedule(offset=12), failed=True))
-        self.assertEqual((r.strategy, r.calls, r.on, r.s1, r.s2), ("S0", 1, 1, "OFF", "OFF"))
+        self.assertEqual((r.strategy, r.calls, r.on, r.s1, r.s2), ("S0", 2, 1, "OFF", "OFF"))
 
     def test_s2_dark_and_no_actuation(self):
         a, b, c, d = self.play(tick(0, EPOCH, schedule(offset=1)), tick(60), tick(120),
                                tick(121, clean=False))
-        self.assertEqual((a.t1, b.s2, c.t2, d.s2, d.calls), (EPOCH, "OFF", EPOCH+120, "ON", 0))
+        self.assertEqual((a.t1, b.s2, c.t2, d.s2, d.calls), (EPOCH, "OFF", EPOCH+120, "ON", 1))
+        self.assertFalse(any(r.on for r in (a,b,c,d)))  # 只有開機 OFF
         m = load(BASE/"examples/valid/telemetry.json")
         for k in ("1", "2"):
             m["candidate_s"+k] = dict(available=bool(getattr(c, "a"+k)), decision=getattr(c, "s"+k),

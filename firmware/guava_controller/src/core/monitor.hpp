@@ -24,13 +24,15 @@ struct FeedbackPolicy {
 
 class Monitor {
     State state_;
+    GuardStore* store_=nullptr;
+    const char* boot_fault_=nullptr;
     uint64_t sequence_=0;
     struct Definition { unsigned bit; const char* name; const char* reason; };
     static constexpr unsigned fault_count=6;
     Incident open_[fault_count]{};
     Incident action_{};
-    int64_t changed_ms_=-1, mismatch_since_=-1;
-    bool watching_=false;
+    // 驅動在第一輪採樣之前明確要求 OFF。啟動時第一筆可用樣本可在單調時間 0。
+    int64_t changed_ms_=-1, mismatch_since_=0;
 
     Incident begin(const Input& i) {
         return {++sequence_, i.clock ? i.now : 0, i.clock};
@@ -38,7 +40,6 @@ class Monitor {
 
     // 只接受這次命令之後的光學樣本。逾時前未知不算確認，也不反覆致動。
     bool overdue(Input& i, const FeedbackPolicy& limits) {
-        if (!watching_) return false;
         const auto ms=i.mono*1000;
         const auto& sample=i.frame.lamp;
         if (sample.health!=Health::Valid || sample.sampled_ms<=changed_ms_ ||
@@ -46,8 +47,10 @@ class Monitor {
             i.frame.feedback=Feedback::Unknown;
         const auto expected=state_.on ? Feedback::On : Feedback::Off;
         if (i.frame.feedback==expected) {
+            const bool late=mismatch_since_>=0 &&
+                sample.sampled_ms>(mismatch_since_+limits.timeout_s)*1000;
             mismatch_since_=-1;
-            return false;
+            return late;
         }
         if (mismatch_since_<0) mismatch_since_=i.mono;
         return i.mono-mismatch_since_>=limits.timeout_s;
@@ -55,6 +58,18 @@ class Monitor {
 
 public:
     explicit Monitor(State initial={}) : state_(initial) {}
+    explicit Monitor(GuardStore& store) : store_(&store) {
+        auto record=checkpoint(state_);
+        if (store.loadGuard(record)) {
+            state_=restore(record);
+            if (record.locked) boot_fault_="GUARD_LOCK_RESTORED";
+        } else {
+            // 保留損毀證據，禁止以新排程或本輪快照覆蓋。
+            store_=nullptr;
+            state_.locked=true;
+            boot_fault_="GUARD_INVALID";
+        }
+    }
     const State& state() const { return state_; }
     template<class Visit>
     void visitActive(Visit visit) const {
@@ -67,14 +82,28 @@ public:
     Decision update(Input& i, const Policy& policy, const FeedbackPolicy& limits, Emit emit) {
         const bool previous=state_.on;
         const bool bad_limits=limits.timeout_s<=0 || limits.max_age_s<=0;
-        if (bad_limits) state_.locked=true;
         i.feedback_due=overdue(i,limits);
-        auto result=step(state_,i,policy);
+        const bool match=i.frame.feedback==(previous ? Feedback::On : Feedback::Off);
+        i.off_unconfirmed=!previous && !match;
+        // 先保存安全變更才交付輸出及事件。寫入失敗即捨棄本輪暫定結果。
+        State next=state_;
+        if (bad_limits || i.feedback_due) next.locked=true;
+        auto result=step(next,i,policy);
+        const auto record=checkpoint(next);
+        const bool write_error=store_ && !(record==checkpoint(state_)) && !store_->saveGuard(record);
+        if (write_error) {
+            next=state_;
+            next.locked=true;
+            result=step(next,i,policy);
+        }
+        state_=next;
         const bool changed=previous!=result.on;
-        const char* lamp_reason=bad_limits ? "FEEDBACK_POLICY_INVALID" :
+        const char* lamp_reason=boot_fault_ ? boot_fault_ :
+            write_error ? "GUARD_WRITE_FAILED" :
+            bad_limits ? "FEEDBACK_POLICY_INVALID" :
+            (i.feedback_due && match) ? "FEEDBACK_LATE" :
             (i.frame.feedback==Feedback::Unknown || i.frame.feedback==Feedback::Pending)
             ? "FEEDBACK_UNCONFIRMED" : "FEEDBACK_MISMATCH";
-        const bool match=i.frame.feedback==(previous ? Feedback::On : Feedback::Off);
         if (action_.serial && (i.feedback_due || changed || match)) {
             const bool ok=!i.feedback_due && match;
             // 起點無可信時間時，不能補造跨校時修訂的 started_at。
@@ -111,7 +140,6 @@ public:
         if (changed) {
             changed_ms_=i.mono*1000;
             mismatch_since_=i.mono;
-            watching_=true;
             action_=begin(i);
             const char* why=state_.locked?"SAFETY_LOCK":!i.clock?"CLOCK_INVALID":
                 (state_.faults & Schedule)?"NO_USABLE_PAIR":

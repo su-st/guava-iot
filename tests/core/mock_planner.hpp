@@ -7,45 +7,78 @@
 #include <iostream>
 #include <type_traits>
 #include <vector>
+#include <array>
 
 namespace simulation {
 using namespace guava;
 // 僅供同一測試執行檔與隔離目錄。檢查意外損壞，不用於跨版本或不可信輸入。
-class MockDisk {
+class MockDisk final : public GuardStore {
     std::filesystem::path file_;
-    static uint32_t checksum(const CacheImage& image) {
-        static_assert(std::is_trivially_copyable<CacheImage>::value);
+    std::filesystem::path guard_;
+    // 每個隔離資料夾代表獨立模擬裝置。版本、裝置及欄位皆納入完整性檢查。
+    using SavedGuard=std::array<int64_t,8>;
+    int64_t device_;
+    template<class T>
+    static uint32_t checksum(const T& image) {
+        static_assert(std::is_trivially_copyable<T>::value);
         const auto bytes=reinterpret_cast<const unsigned char*>(&image);
         uint32_t result=2166136261u;
         for (size_t n=0;n<sizeof image;++n) result=(result^bytes[n])*16777619u;
         return result;
     }
-    static bool load(const std::filesystem::path& path, CacheImage& image) {
+    template<class T>
+    static bool load(const std::filesystem::path& path, T& image) {
         std::ifstream in(path,std::ios::binary);
         uint32_t sum=0;
         return in.read(reinterpret_cast<char*>(&sum),sizeof sum) &&
                in.read(reinterpret_cast<char*>(&image),sizeof image) &&
                in.peek()==EOF && checksum(image)==sum;
     }
-public:
-    bool damage=false;
-    explicit MockDisk(const std::string& folder):
-        file_(std::filesystem::path(".venv")/folder/"schedule.bin") {}
-    bool read(CacheImage& out) const { return load(file_,out); }
-    bool replaceVerified(const CacheImage& image) const {
-        auto staging=file_;
+    template<class T>
+    static bool replace(const std::filesystem::path& path,const T& image,bool corrupt=false) {
+        auto staging=path;
         staging+=".tmp";
         auto sum=checksum(image);
-        if (damage) ++sum;
+        if (corrupt) ++sum;
         std::ofstream out(staging,std::ios::binary);
         out.write(reinterpret_cast<const char*>(&sum),sizeof sum);
         out.write(reinterpret_cast<const char*>(&image),sizeof image);
         out.close();
-        CacheImage check{};
+        T check{};
         if (!out || !load(staging,check) || std::memcmp(&check,&image,sizeof image)) return false;
         std::error_code error;
-        std::filesystem::rename(staging,file_,error);
+        std::filesystem::rename(staging,path,error);
         return !error;
+    }
+public:
+    bool damage=false;
+    explicit MockDisk(const std::string& folder):
+        file_(std::filesystem::path(".venv")/folder/"schedule.bin"),
+        guard_(file_.parent_path()/"guard.bin") {
+        uint32_t tag=2166136261u;
+        for (unsigned char c:folder) tag=(tag^c)*16777619u;
+        device_=tag;
+    }
+    bool read(CacheImage& out) const { return load(file_,out); }
+    bool replaceVerified(const CacheImage& image) const { return replace(file_,image,damage); }
+    bool saveGuard(const GuardRecord& r) override {
+        return replace(guard_,SavedGuard{1,device_,r.night_day,r.hard_stop,r.off_until,
+                                        r.closed,r.locked,r.ambient_failed});
+    }
+    bool loadGuard(GuardRecord& out) override {
+        std::error_code ec;
+        if (std::filesystem::is_empty(guard_.parent_path(),ec) && !ec)
+            return saveGuard(out);
+        // 中斷的保護寫入可能比正式檔更新，不得退回舊紀錄。
+        auto staging=guard_;
+        staging+=".tmp";
+        if (std::filesystem::exists(staging,ec) || ec) return false;
+        SavedGuard v{};
+        if (!load(guard_,v) || v[0]!=1 || v[1]!=device_ || v[2]<-1 || v[3]<0 || v[4]<0 ||
+            ((v[2]==-1)!=(v[3]==0)) || (v[2]==-1 && v[5])) return false;
+        for (size_t n=5;n<v.size();++n) if (v[n]!=0 && v[n]!=1) return false;
+        out={v[2],v[3],v[4],v[5]!=0,v[6]!=0,v[7]!=0};
+        return true;
     }
 };
 
@@ -73,10 +106,12 @@ inline int runPlanner(const std::string& folder,bool mqtt=false) {
           >>policy.max_lease>>policy.recovery_samples)) return 2;
     LocalClock clock(limits);
     Planner planner(night);
-    Monitor monitor;
     Shadows shadows;
     Mock hw;
     uint64_t id=0;
+    if (!hw.requestLamp(false,++id)) return 3;
+    Monitor monitor(disk);
+    bool checked_cache=false;
     Input i{};
     int64_t sync;
     int action;
@@ -99,7 +134,10 @@ inline int runPlanner(const std::string& folder,bool mqtt=false) {
             if (!parse(s)) return 2;
             disk.damage=action==2;
             accepted=planner.install(s,now,disk);
-        } else if (action==3) accepted=planner.reload(disk,now);
+        } else if (action==3 || (!checked_cache && now)) {
+            accepted=planner.reload(disk,now);
+        }
+        if (now) checked_cache=true;
         const auto plan=planner.select(now);
         hw.injected.ambient.health=failed?Health::Invalid:Health::Valid;
         hw.injected.ambient.sampled_ms=i.mono*1000;

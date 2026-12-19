@@ -21,6 +21,7 @@ struct Input {
     SampleFrame frame;
     Command cmd;
     int64_t settings_version=0;
+    bool off_unconfirmed=false;
 };
 struct Policy {
     float low, high;
@@ -50,6 +51,17 @@ enum Fault : unsigned { Ambient=1, Lamp=2, Time=4, Offline=8, Official=16, Sched
 struct GuardRecord {
     int64_t night_day, hard_stop, off_until;
     bool closed, locked, ambient_failed;
+    bool operator==(const GuardRecord& other) const {
+        return night_day==other.night_day && hard_stop==other.hard_stop &&
+               off_until==other.off_until && closed==other.closed &&
+               locked==other.locked && ambient_failed==other.ambient_failed;
+    }
+};
+// 儲存端僅在確認為首次初始化時建立空白保護紀錄。讀取或寫入失敗均禁止開燈。
+struct GuardStore {
+    virtual ~GuardStore() = default;
+    virtual bool loadGuard(GuardRecord& record) = 0;
+    virtual bool saveGuard(const GuardRecord& record) = 0;
 };
 inline GuardRecord checkpoint(const State& s) {
     return {s.night_day,s.hard_stop,s.manual==Operation::Off ? s.lease : 0,
@@ -92,7 +104,7 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
     const auto max_age=int64_t(p.gap)*1000;
     const bool fresh=stamp>s.last_seen_ms;
     const bool hole=fresh && s.last_seen_ms>=0 && stamp-s.last_seen_ms>max_age;
-    if (health==Health::Valid) {
+    if (health==Health::Valid || health==Health::Suspect) {
         if (!std::isfinite(i.frame.ambient.value) || stamp<0 || stamp>now_ms)
             health=Health::Invalid;
         else if (stamp<s.last_seen_ms || now_ms-stamp>max_age)
@@ -152,7 +164,7 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
         if (remaining>p.max_lease) return finish(false,"BLOCKED");
         s.until=i.mono+(remaining>0 ? remaining : 0);
     }
-    if (!i.clock || (s.faults & Schedule) || s.locked || !std::isfinite(p.low) ||
+    if (!i.clock || (s.faults & Schedule) || s.locked || i.off_unconfirmed || !std::isfinite(p.low) ||
         !std::isfinite(p.high) || p.low>=p.high ||
         p.dark<=0 || p.bright<=0 || p.gap<=0 || p.max_lease<=0) {
         if (s.manual==Operation::On) s.manual=Operation::None;
