@@ -42,7 +42,9 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         }
         return skip('RECONCILE');
     }
-    if (m.kind !== 'event' || m.notification_status !== 'UNSENT') return skip('ISOLATION');
+    // 必須由接收端明示即時事件，保留包與旗標缺失均不得改動案件或待送工作。
+    if (m.kind !== 'event' || retained !== false || m.notification_status !== 'UNSENT')
+        return skip('ISOLATION');
     const fault = {
         AMBIENT_FAULT: ['環境光照感測異常','檢查環境光敏電阻與接線'],
         CWA_FAULT: ['官方日照資料不可用','核對官方資料與有效期限'],

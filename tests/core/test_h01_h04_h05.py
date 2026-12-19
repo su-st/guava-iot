@@ -39,7 +39,7 @@ class ReviewFourTests(unittest.TestCase):
                     self.assertEqual(rx.events[real["event_id"]], request)
                     self.assertEqual(rx.event_conflicts, [(real["event_id"], 2, key)])
                     with self.assertRaisesRegex(ValueError, key):
-                        rx.accept(packet.raw, packet.topic, m.START)
+                        rx.accept(packet.raw, packet.topic, m.START, packet.retain)
                     self.assertEqual(rx.consume(m.incoming(real), m.START), real)
                     self.assertFalse(rx.revision_gaps or rx.stale_revisions)
 

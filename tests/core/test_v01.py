@@ -43,7 +43,7 @@ class BootTests(unittest.TestCase):
         self.assertEqual(d.rx.events[self.before[-1]["event_id"]],self.before[-1])
         for msg in self.before:
             with self.assertRaisesRegex(ValueError,"boot"):
-                d.rx.accept(m.encode(msg),d.rx.topic("event"),m.START)
+                d.rx.accept(m.encode(msg),d.rx.topic("event"),m.START,retained=False)
         self.assertEqual(d.rx.cfg["device_boot"],new)
 
     def test_status_cannot_select_boot(self):

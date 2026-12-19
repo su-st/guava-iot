@@ -95,7 +95,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(state.strategy,"S0")
         rows = events(d,"AMBIENT_FAULT")
         for packet in packets:
-            msg = d.rx.accept(packet.raw,packet.topic,m.START)
+            msg = d.rx.accept(packet.raw,packet.topic,m.START,packet.retain)
             if msg.get("event_type")=="AMBIENT_FAULT":
                 rows.append(msg)
         self.assertEqual(rows[-1]["ambient_health"],"SUSPECT")
@@ -126,7 +126,7 @@ class HandoffTests(unittest.TestCase):
         confirmed = next(x for x in d.messages if x["kind"]=="event")
         received = [confirmed]
         with self.assertRaisesRegex(ValueError,"revision"):
-            d.rx.accept(old.raw,old.topic,m.START)
+            d.rx.accept(old.raw,old.topic,m.START,old.retain)
         try:
             d.tick(11,lit=True)
         except ValueError as exc:

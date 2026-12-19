@@ -13,6 +13,8 @@ from test_planner import schedule, KEY, EPOCH, START
 
 
 def incoming(m, **kw):
+    # 此處建立的是合成的即時封包，保留包測試另外指定實收旗標。
+    kw.setdefault("retain", False)
     return Packet(Receiver().topic(m["kind"]), encode(m), **kw)
 
 

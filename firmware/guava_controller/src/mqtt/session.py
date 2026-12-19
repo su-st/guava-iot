@@ -23,7 +23,7 @@ class Packet:
     topic: str
     raw: bytes
     qos: int = 1
-    retain: bool = False
+    retain: bool | None = None  # 未提供實收旗標，不可推定為即時事件
 
 
 def unique(entries):
@@ -41,6 +41,7 @@ class SimulationHost(Receiver):
         self.revision_gaps = []
         self.stale_revisions = []
         self.event_conflicts = []
+        self.isolated_retained_events = 0
 
     @staticmethod
     def _conflict(event, prior):
@@ -66,18 +67,24 @@ class SimulationHost(Receiver):
             return "phase"
         return None
 
-    def accept(self, raw, topic, now, retained=False):
+    def accept(self, raw, topic, now, retained=None):
         if topic != self.topic("event"):
             return super().accept(raw, topic, now, retained)
         return self._event(raw, topic, now, retained, isolate=False)
 
     def consume(self, packet, now):
-        """應用層隔離舊修訂與衝突的新修訂，其他契約錯誤照常回報。"""
+        """隔離非即時事件、舊修訂與衝突的新修訂，其他契約錯誤照常回報。"""
         if packet.topic != self.topic("event"):
             return self.accept(packet.raw, packet.topic, now, packet.retain)
         return self._event(packet.raw, packet.topic, now, packet.retain, isolate=True)
 
     def _event(self, raw, topic, now, retained, *, isolate):
+        # 先隔離保留事件及不明旗標，避免占用合法即時包的修訂或去重紀錄。
+        if retained is not False:
+            if not isolate:
+                raise ValueError("retained")
+            self.isolated_retained_events += 1
+            return None
         require(len(raw) <= LIMITS["event"], "size")
         json.loads(raw.decode("utf8"), object_pairs_hook=unique)
         # 暫存驗證結果。來源、開機身分與時間語義均通過後，才允許比對及寫入歷史。

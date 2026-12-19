@@ -189,3 +189,19 @@ MQTT v1.1 仍允許小數秒。D 的桌面核心以整秒決策，排程通過�
 - H05　時鐘可信、命令合法且僅因所需日照排程缺失而停控時，允許保存 OFF 租期。即使尚無排程可提供亮度門檻，仍可要求關閉。保留模式 MANUAL、策略 BLOCKED、排程無效與燈具目標 OFF。ACCEPTED 僅表示受理，實際燈況看回饋。失時、鎖定、關燈未確認、日期矛盾或保存失敗不得新建租期。重送不延期。排程恢復仍保持 OFF，直到有效 AUTO 或原期限。缺排程時不接受 ON 或 AUTO，租期到期仍停控。
 
 修正前反例保存在 `759380d`。沿用上方 runner 與環境執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_h01_h04_h05.py -v`。通知由 D 的 build.cjs 生成測試副本，C 的最終流程另行整合。
+
+## 第五次審查 J01、J02（R6、R7，T03、05、09～12、15、16、24、28）
+
+### J01 燈旁光學樣本順序
+
+Monitor 在每次開機分別記錄最近通過健康及時間檢查的燈旁採樣毫秒與回饋。沿用 D02 的命令後採樣、最大年齡與確認期限。未來、超齡、命令之前或倒序的樣本不推進記錄。倒序或同毫秒不同回饋視為 UNKNOWN。相同時間與相同回饋的重複輪詢只能在仍新鮮時維持已確認狀態，不得解除後來的不符、確認新命令或重置逾時計時。有效新樣本可在原期限內確認，逾時照常鎖定。重啟後不沿用上一輪開機的採樣時間。
+
+### J02 即時事件交接
+
+MQTT v1.1 的 event 只接受實收旗標為布林 false 的封包。這是傳輸資訊，不在 JSON 新增欄位。D 的 Packet.retain 與 SimulationHost.accept 的 retained 預設為 None。呼叫端應傳入收到的原始旗標，不可將缺值或字串轉成 false。
+
+- 嚴格入口 accept 對保留或不明旗標的事件拋出 ValueError("retained")。逐包入口 consume 回傳 None 並累計 isolated_retained_events，不寫入事件歷史、缺版或重送紀錄。同版即時事件仍可交接。
+- D 的新版通知子流程只對 msg.retain 嚴格等於 false 的事件處理通知。保留事件或缺少旗標不建案、不結案、不取消重試。合法保留排程仍可載入，status 仍只用可信即時心跳對帳。
+- C 須在入庫前另行隔離保留事件，並將 Broker 實收旗標一路傳到 msg.retain。現有 C 匯出尚未傳遞，直接替換子流程會略過缺旗標的事件。正式聯測前需用保留包、同版即時包、重送及恢復驗證。共用 Receiver、契約及 C 的 flows.json 均未更動。
+
+修正前測試保存在 `28c9f52` 和 `54ad6ba`。沿用上方 runner 及環境執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_j01_j02.py -v` 及 `node --test tests/core/line.test.cjs`。完整 tests/core 另涵蓋嵌入 Node-RED 的通知測試。

@@ -57,7 +57,7 @@ class ReviewThreeTests(unittest.TestCase):
         _, closed = events(d, "LAMP_ON")
         packet = m.incoming(dict(closed, revision=3, phase="FAILED", seq=100))
         with self.assertRaisesRegex(ValueError, "phase"):
-            d.rx.accept(packet.raw, packet.topic, m.START)
+            d.rx.accept(packet.raw, packet.topic, m.START, packet.retain)
         self.assertIsNone(d.rx.consume(packet, m.START))
         self.assertEqual(d.rx.events[closed["event_id"]], closed)
 

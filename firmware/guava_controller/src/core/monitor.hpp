@@ -33,6 +33,8 @@ class Monitor {
     Incident action_{};
     // 驅動在第一輪採樣之前明確要求 OFF。啟動時第一筆可用樣本可在單調時間 0。
     int64_t changed_ms_=-1, mismatch_since_=0;
+    int64_t last_lamp_ms_=-1;
+    Feedback last_feedback_=Feedback::Unknown;
 
     Incident begin(const Input& i) {
         return {++sequence_, i.clock ? i.now : 0, i.clock};
@@ -42,9 +44,18 @@ class Monitor {
     bool overdue(Input& i, const FeedbackPolicy& limits) {
         const auto ms=i.mono*1000;
         const auto& sample=i.frame.lamp;
-        if (sample.health!=Health::Valid || sample.sampled_ms<=changed_ms_ ||
-            sample.sampled_ms>ms || ms-sample.sampled_ms>int64_t(limits.max_age_s)*1000)
+        const auto stamp=sample.sampled_ms;
+        if (sample.health!=Health::Valid || stamp<=changed_ms_ || stamp>ms ||
+            ms-stamp>int64_t(limits.max_age_s)*1000 || stamp<last_lamp_ms_) {
             i.frame.feedback=Feedback::Unknown;
+        } else if (stamp==last_lamp_ms_) {
+            // 同一筆新鮮讀值可維持已確認狀態，不能解除其後的不符或重新確認。
+            if (i.frame.feedback!=last_feedback_ || mismatch_since_>=0)
+                i.frame.feedback=Feedback::Unknown;
+        } else {
+            last_lamp_ms_=stamp;
+            last_feedback_=i.frame.feedback;
+        }
         const auto expected=state_.on ? Feedback::On : Feedback::Off;
         if (i.frame.feedback==expected) {
             const bool late=mismatch_since_>=0 &&
