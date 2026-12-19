@@ -194,7 +194,8 @@ class Session:
                 snapshot = self.receive(packet)
             except (ValidationError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
                 codes = {"source","route","boot","time","size","qos","numeric_range","unit",
-                         "expired","gap","coverage","threshold","duplicate_key","solar_date","delta"}
+                         "expired","gap","coverage","threshold","duplicate_key","solar_date","delta",
+                         "SUBSECOND_UNSUPPORTED"}
                 self.error = exc.args[0] if type(exc) is ValueError and exc.args[0] in codes else "INVALID_PACKET"
         cmd = self.command
         return ([("NONE","AUTO","ON","OFF").index(cmd["operation"]),

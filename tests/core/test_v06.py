@@ -82,3 +82,16 @@ class SolarPrecision(unittest.TestCase):
         self.assertEqual((d.state.strategy,d.state.on),("S0",1))
         d.tick(2,lit=True,failed=True)
         self.assertEqual((d.state.on,d.state.calls),(1,2))
+
+    def test_metadata_and_forecasts_are_not_truncated(self):
+        for key in ("updated_at","timestamp","valid_until","frozen_at",
+                    "predicted_dark","predicted_ready","s1_ready"):
+            with self.subTest(key=key):
+                data = m.schedule(offset=1)
+                group = data if key in data else data["calibration"]
+                group[key] = group[key].replace("+08:00",".1+08:00")
+                if key=="frozen_at":
+                    data["updated_at"] = m.iso(m.EPOCH-1)
+                checked(data,m.EPOCH+1)
+                with self.assertRaisesRegex(ValueError,"SUBSECOND_UNSUPPORTED"):
+                    fields(data)
