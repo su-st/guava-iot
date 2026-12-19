@@ -136,6 +136,13 @@ inline int runPlanner(const std::string& folder,bool mqtt=false) {
         if (action==1 || action==2) {
             Snapshot s{};
             if (!parse(s)) return 2;
+            if (mqtt) {
+                std::string token;
+                if (!(std::cin>>token) || token.size()>=sizeof s.settings.config_hex ||
+                    token.size()%2 || token.find_first_not_of("0123456789abcdef")!=std::string::npos)
+                    return 2;
+                std::copy(token.begin(),token.end(),s.settings.config_hex);
+            }
             disk.damage=action==2;
             accepted=planner.install(s,now,disk);
         } else if (action==3 || (!checked_cache && now)) {
@@ -168,7 +175,7 @@ inline int runPlanner(const std::string& folder,bool mqtt=false) {
         if (mqtt) {
             std::cout<<' '<<d.command_accepted<<' '<<(state.manual!=Operation::None)
                      <<' '<<static_cast<int>(state.effective)<<' '<<static_cast<int>(i.frame.feedback);
-            std::cout<<':';
+            std::cout<<':'<<plan.settings.config_hex<<':';
             monitor.visitActive([](uint64_t serial){std::cout<<' '<<serial;});
             for (const auto& e:events)
                 std::cout<<'|'<<e.incident.serial<<' '<<e.incident.started<<' '<<e.type<<' '

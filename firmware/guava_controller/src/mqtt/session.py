@@ -38,6 +38,35 @@ class SimulationHost(Receiver):
     def __init__(self, cfg=SIM):
         require(cfg["data_source"] == "simulation", "isolation")
         super().__init__(dict(cfg, device_boot=None))
+        self.revision_gaps = []
+        self.stale_revisions = []
+
+    def consume(self, packet, now):
+        """應用層隔離已知舊修訂，保留缺版範圍；其他契約錯誤照常回報。"""
+        if packet.topic != self.topic("event"):
+            return self.accept(packet.raw, packet.topic, now, packet.retain)
+        require(len(packet.raw) <= LIMITS["event"], "size")
+        event = json.loads(packet.raw, object_pairs_hook=unique)
+        if not isinstance(event, dict) or not isinstance(event.get("event_id"), str):
+            return self.accept(packet.raw, packet.topic, now, packet.retain)
+        eid = event["event_id"]
+        prior = self.events.get(eid)
+        last = prior["revision"] if prior else 0
+        try:
+            accepted = self.accept(packet.raw, packet.topic, now, packet.retain)
+        except ValueError as exc:
+            if (str(exc) != "revision" or not prior or event["revision"] > last or
+                    (event["revision"] == last and event != prior) or
+                    event["started_at"] != prior["started_at"] or
+                    event["event_type"] != prior["event_type"]):
+                raise
+            # 參考端會先拒絕舊版。仍以空歷史驗證時間語義，避免掩蓋其他錯誤。
+            Receiver(self.cfg).accept(packet.raw, packet.topic, now, packet.retain)
+            self.stale_revisions.append((eid, event["revision"], last))
+            return None
+        if accepted["revision"] > last + 1:
+            self.revision_gaps.append((eid, last + 1, accepted["revision"] - 1))
+        return accepted
 
     def start_device(self):
         device = Session(self.cfg)
@@ -63,7 +92,6 @@ class Session:
         self.online = False
         self.error = None
         self.losses = 0
-        self.config = {}
         self.now = 0
 
     def packet(self, msg):
@@ -127,6 +155,7 @@ class Session:
             # 只有 Planner 寫入成功後才能推進版本。
             Receiver(self.cfg).accept(packet.raw, topic, now, packet.retain)
             values = fields(msg)
+            values.append(encode(msg["config_version"]).hex())
             self.schedule = msg
             return values
         require(msg["target_boot_id"] == self.cfg["device_boot"], "boot")
@@ -172,12 +201,8 @@ class Session:
                  epoch(cmd["expires_at"]), epoch(cmd["lease_until"])] if cmd else [0,0,0]), snapshot
 
     def finish(self, s, changes, mono, sync, ambient, lamp):
-        if self.schedule:
-            if s.accepted:
-                self.config[s.version] = self.schedule["config_version"]
-                self.config = {v:c for v,c in self.config.items() if v in (s.version,s.frozen)}
-            elif not self.error:
-                self.error = "SCHEDULE_REJECTED"
+        if self.schedule and not s.accepted and not self.error:
+            self.error = "SCHEDULE_REJECTED"
         state = dict(mode="MANUAL" if s.manual else "AUTO", lamp_command="ON" if s.on else "OFF",
                      lamp_feedback=FEEDBACK[s.feedback])
         common = dict(schedule_version=s.version if s.version >= 0 else None, schedule_valid=not bool(s.faults & 32))
@@ -187,7 +212,7 @@ class Session:
                 return None
             return dict(available=bool(available), decision=decision, at=iso(at), reason=reason)
 
-        detail = dict(**common, **state, config_version=self.config.get(s.frozen, "UNAVAILABLE"),
+        detail = dict(**common, **state, config_version=s.config_version,
                       normal_source=s.source, calibration_source="CWA", control_strategy=s.strategy,
                       ambient_health=HEALTH[s.health], candidate_s1=candidate(s.a1,s.s1,s.t1,s.why1),
                       candidate_s2=candidate(s.a2,s.s2,s.t2,s.why2))
@@ -303,6 +328,7 @@ class Session:
         result, *events = runner.stdout.readline().strip().split("|")
         names = ("now accepted version frozen night stop low on calls strategy source faults ready "
                  "a1 s1 t1 why1 a2 s2 t2 why2 admitted manual health feedback")
-        result, active = result.split(":")
+        result, config_hex, active = result.split(":")
         state = SimpleNamespace(open_ids=parse(active), **dict(zip(names.split(), parse(result), strict=True)))
+        state.config_version = json.loads(bytes.fromhex(config_hex)) if config_hex else "UNAVAILABLE"
         return state, self.finish(state, list(map(parse,events)), mono, sync, None if failed else ambient, lamp)

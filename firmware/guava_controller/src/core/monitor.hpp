@@ -124,11 +124,18 @@ public:
         for (unsigned n=0;n<fault_count;++n) {
             const auto& fault=definitions[n];
             auto& slot=open_[n];
-            if (result.opened & fault.bit) {
+            // 重啟只還原故障位元。首次可信觀察另開新案，不能回填失時案件的起點。
+            const bool continuing=fault.bit==Ambient && (state_.faults & Ambient) &&
+                                  !(result.opened & Ambient);
+            const bool restored=continuing && !slot.serial;
+            const bool resynced=continuing && slot.serial && !slot.timed && i.clock;
+            if ((result.opened & fault.bit) || restored || resynced) {
                 slot=begin(i);
                 const bool critical=fault.bit==Lamp || fault.bit==Time || fault.bit==Schedule;
                 emit(Transition{slot,fault.name,critical?"FAILED":"DEGRADED",
-                                critical?"CRITICAL":"WARNING",fault.reason,1});
+                                critical?"CRITICAL":"WARNING",
+                                restored?"OBSERVED_AFTER_RESTART":
+                                resynced?"OBSERVED_AFTER_SYNC":fault.reason,1});
             }
             if (result.cleared & fault.bit) {
                 // 缺少可信起點／結束時間時，僅保留 cleared 位元，交由人工對帳。

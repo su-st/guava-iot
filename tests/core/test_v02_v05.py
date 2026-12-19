@@ -48,6 +48,24 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual((d.state.version,d.state.frozen),(1,0))
         self.assertEqual(d.messages[-1]["config_version"],label)
 
+    def test_v02_restart_before_sync(self):
+        d = self.d
+        d.start()
+        d.tick(1,failed=True)
+        d.restart()
+        d.tick(0,failed=True)
+        untimed = events(d,"AMBIENT_FAULT")[-1]
+        self.assertEqual((untimed["started_at"],untimed["lamp_command"]),(None,"OFF"))
+        d.tick(1,sync=m.EPOCH+3,failed=True)
+        d.tick(2,lit=True,failed=True)
+        current = events(d,"AMBIENT_FAULT")
+        self.assertEqual(len(current),3)
+        self.assertEqual(current[-1]["started_at"],m.iso(m.EPOCH+3))
+        self.assertEqual(current[-1]["config_version"],m.schedule()["config_version"])
+        self.assertIn(untimed["event_id"],d.session.unresolved)
+        self.assertEqual(d.messages[-2]["active_event_ids"],[current[-1]["event_id"]])
+        self.assertFalse(any(x["phase"]=="RECOVERED" for x in current))
+
     def test_v03_clock_returns_during_failure(self):
         d = self.d
         d.start()
@@ -121,3 +139,19 @@ class HandoffTests(unittest.TestCase):
         self.assertFalse(d.session.pending)
         self.assertEqual(d.state.calls,2)
         self.assertEqual(len(notices(d,received+[json.loads(old.raw),confirmed])),1)
+
+    def test_v05_reject_conflicts(self):
+        d = self.d
+        d.start()
+        d.tick(1,d.command())
+        d.tick(2,lit=True)
+        request,confirmed = events(d,"LAMP_ON")
+        for msg,error in ((dict(request,boot_id="other"),"boot"),
+                          (dict(request,started_at=m.iso(m.EPOCH)),"revision"),
+                          (dict(confirmed,decision_reason="OTHER"),"revision")):
+            with self.assertRaisesRegex(ValueError,error):
+                d.rx.consume(m.incoming(msg),m.START)
+        self.assertEqual(d.rx.stale_revisions,[])
+        self.assertIsNone(d.rx.consume(m.incoming(confirmed),m.START))
+        self.assertEqual(d.rx.stale_revisions,[(confirmed["event_id"],2,2)])
+        self.assertEqual(d.rx.events[confirmed["event_id"]],confirmed)

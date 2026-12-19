@@ -147,3 +147,12 @@ node --test tests/core/line.test.cjs
 - 測試使用 d.command() 產生當次命令。重現第二次審查的舊案例時，先在重啟前保存 d.command() 回傳值，再重送原包。通知測試使用 notices(d, rows)。模擬主機交付當次識別給 build(responses, deviceBoot)，沿用通知帳本，序號與同輪告警合併按開機區分。無參數 build() 只供靜態範例，設定檔 sim-01 不可當作動態裝置的識別。
 - 7cee24f 的三項反例於修正前均失敗。補測舊心跳及斷線重連後，使用上方已編譯的 runner 與相同環境變數，執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_v01.py -v`。
 - 此驗收限本機 Mock。實板與平台交接仍需 D、C 確認可信開機來源、舊會話撤銷、主機重啟與通知帳本持久化。UUID 用於識別，不能證明裝置身分。正式驗收須以舊命令跨斷電重投、主機留存歷史及新命令光學確認為證據。
+
+## 第二次審查 V02～V05｜故障、對帳與重送
+
+涵蓋 R5、R6、R7 及 T08、T10～12、T15、T16、T24 的模擬部分。6f3e983 保留六項修正前失敗案例。套用後重新編譯 runner，使用上方相同環境執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_v02_v05.py -v`。
+
+- **V02**　重啟仍有主光故障時，由 Monitor 建立當次開機的觀察事件，原因為 OBSERVED_AFTER_RESTART。舊案留待對帳。config_version 跟隨實際凍結的門檻與預測保存，schedule_version 仍報最新排程。桌面快取的二進位結構已變更，舊版排程快取無法沿用，應提供有效排程重新建立。保護紀錄格式未變，禁止為了換版清除保護鎖。
+- **V03**　失時期間已失效的主光在校時後仍失效，另以首次可信觀察時間開案，原因為 OBSERVED_AFTER_SYNC。無可信起點的舊案不補起訖。通知保留初次可疑不發報的規則，已確認故障的策略切換仍須通知。
+- **V04**　心跳的 RECONCILE 只表示有歷史缺口。具有可信起點的案件缺席時先標待對帳，允許同事件、同類型、同起點且修訂更高的合法恢復補齊。重複恢復不再發送。
+- **V05**　D 模擬主機以 SimulationHost.consume(packet, now) 逐包交接。revision_gaps 記錄事件 ID 與當時缺少的首末修訂，stale_revisions 記錄事件 ID、被隔離版本及已知版本。隔離回傳 None，傳輸仍可確認，應用層略過該包並繼續接收。錯誤開機、起點衝突及同版不同內容仍報錯。共用 Receiver.accept 保持嚴格拒絕舊版。這兩份診斷紀錄只存在主機程序內，尚未接 C 的持久化儲存。

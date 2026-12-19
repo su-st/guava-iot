@@ -53,6 +53,8 @@ struct Settings {
     float minimum=0, low=0, high=0, maximum=0;
     bool inverted=false;
     Forecast forecast;
+    // 模擬介面以十六進位攜帶最多 128 bytes 的 JSON 設定識別，隨門檻一起凍結。
+    char config_hex[257]{};
 };
 struct Snapshot {
     int64_t version=0, updated=0, sent=0, expires=0;

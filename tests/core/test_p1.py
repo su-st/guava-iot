@@ -5,7 +5,7 @@ import unittest
 
 import test_mqtt as m
 import test_planner as p
-from contracts.v1.validate import Receiver, encode
+from contracts.v1.validate import encode
 
 
 def events(d, kind=None):
@@ -118,7 +118,8 @@ class Integration(unittest.TestCase):
         d.tick(1,failed=True)
         d.tick(2,lit=True,failed=True)
         d.tick(3,lit=True,failed=True,online=False)
-        d.rx=Receiver(dict(d.session.cfg))
+        d.rx=m.SimulationHost()
+        d.rx.cfg["device_boot"]=d.session.cfg["device_boot"]
         d.tick(4,lit=True,failed=True)
         rows=events(d,"AMBIENT_FAULT")
         self.assertEqual(len(rows),2)

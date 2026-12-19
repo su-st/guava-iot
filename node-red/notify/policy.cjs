@@ -36,7 +36,8 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
             if (item.closed || item.seq >= m.seq || (item.start !== null && m.error!=='RECONCILE') ||
                 item.boot !== m.boot_id || state.status.active.includes(item.id)) continue;
             item.unresolved=true;
-            item.closed=true;
+            // 缺席只表示待對帳。可信起點仍可接收較新的同案恢復。
+            item.closed=item.start===null;
             cancel(key);
         }
         return skip('RECONCILE');
@@ -74,9 +75,12 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
     const incident = JSON.stringify([m.site_id,m.device_id,id]);
     const previous = state.incidents[incident];
     if (previous && (previous.closed || rev <= previous.rev || previous.type !== type ||
+        (previous.unresolved && !recovered && state.status?.seq > m.seq) ||
         previous.start !== m.started_at || phase === 'REQUESTED' ||
         (previous.phase === 'FAILED' && phase === 'DEGRADED'))) return skip('STALE');
-    if (type === 'AMBIENT_FAULT' && m.ambient_health === 'SUSPECT' && !recovered)
+    // 已確認故障的策略切換不能因單筆可疑樣本而被吞掉。
+    const observed = ['OBSERVED_AFTER_RESTART','OBSERVED_AFTER_SYNC'].includes(m.decision_reason);
+    if (type === 'AMBIENT_FAULT' && m.ambient_health === 'SUSPECT' && !recovered && !previous && !observed)
         return skip('SUSPECT');
     bindBoot();
     const mode = m.mode+'/'+m.control_strategy;
@@ -141,6 +145,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         '候選預估（未致動） S1 '+candidate(m.candidate_s1)+'、S2 '+candidate(m.candidate_s2),
         '限制 '+m.limitations
     ];
+    if (observed) lines.push('重啟或校時後重新觀察，先前起點待對帳');
     if (switched) lines.push('策略切換 '+previous.strategy+' → '+m.control_strategy);
     if (m.control_strategy === 'S0') lines.push('採用氣象署 S0 時間備援，無法排除燈具故障');
     if (lamp && phase === 'FAILED' && m.control_strategy === 'BLOCKED')

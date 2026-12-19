@@ -81,8 +81,10 @@ class MqttTests(unittest.TestCase):
             self.assertEqual(p.topic,self.rx.topic(m["kind"]))
             self.assertEqual((p.qos,p.retain),(int(m["kind"]!="telemetry"),m["kind"]=="status"))
             if confirm:
-                self.rx.accept(p.raw,p.topic,START)
+                accepted = self.rx.consume(p,START)
                 self.session.puback(m["seq"])
+                if accepted is None:
+                    continue
             self.messages.append(m)
         self.log.extend(self.messages)
         return [m for m in self.messages if m["kind"]=="ack"]
