@@ -35,6 +35,7 @@ struct State {
     Operation manual=Operation::None;
     unsigned faults=0;
     int64_t night_day=-1, hard_stop=0, last_seen_ms=-1;
+    float last_ambient_value=0; // 僅比較同一次有效取樣，不跨重啟還原
     bool closed=false, ambient_failed=false;
     int good=0;
     int64_t suspect_since=-1;
@@ -109,6 +110,13 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
             health=Health::Invalid;
         else if (stamp<s.last_seen_ms || now_ms-stamp>max_age)
             health=Health::Stale;
+        else if (!fresh && health==Health::Valid) {
+            // 重複輪詢不能讓同一筆取樣變健康。新故障診斷仍有優先權。
+            if (s.effective!=Health::Valid && s.effective!=Health::Recovering)
+                health=s.effective;
+            else if (i.frame.ambient.value!=s.last_ambient_value)
+                health=Health::Suspect;
+        }
     }
     if (health==Health::Suspect) {
         if (s.suspect_since<0) s.suspect_since=i.mono;
@@ -124,8 +132,10 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
         }
     }
     // 正常期與失時期間讀過的樣本也不能在恢復時重算。
-    if (fresh && stamp<=now_ms)
+    if (fresh && stamp<=now_ms) {
         s.last_seen_ms=stamp;
+        if (health==Health::Valid) s.last_ambient_value=i.frame.ambient.value;
+    }
     bool failed=s.ambient_failed;
     s.effective=failed && health==Health::Valid ? Health::Recovering : health;
     bool suspect=health==Health::Suspect && !failed;

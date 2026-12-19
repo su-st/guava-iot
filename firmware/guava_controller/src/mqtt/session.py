@@ -1,4 +1,5 @@
 """D 桌面 MQTT 3.1.1 模擬會話。只接受 simulation，所有燈控決策交給 C++。"""
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -22,8 +23,11 @@ def iso(seconds):
 class Packet:
     topic: str
     raw: bytes
-    qos: int = 1
+    qos: int | None = None
     retain: bool | None = None  # 未提供實收旗標，不可推定為即時事件
+
+    def matches_qos(self, expected):
+        return type(self.qos) is int and self.qos == expected
 
 
 def unique(entries):
@@ -42,6 +46,8 @@ class SimulationHost(Receiver):
         self.stale_revisions = []
         self.event_conflicts = []
         self.isolated_retained_events = 0
+        self.qos_incidents = deque(maxlen=64)  # 桌面診斷保留最近的異常事件供人工核對
+        self.qos_incident_count = 0
 
     @staticmethod
     def _conflict(event, prior):
@@ -75,10 +81,11 @@ class SimulationHost(Receiver):
     def consume(self, packet, now):
         """隔離非即時事件、舊修訂與衝突的新修訂，其他契約錯誤照常回報。"""
         if packet.topic != self.topic("event"):
+            require(packet.matches_qos(0 if packet.topic == self.topic("telemetry") else 1), "qos")
             return self.accept(packet.raw, packet.topic, now, packet.retain)
-        return self._event(packet.raw, packet.topic, now, packet.retain, isolate=True)
+        return self._event(packet.raw, packet.topic, now, packet.retain, isolate=True, packet=packet)
 
-    def _event(self, raw, topic, now, retained, *, isolate):
+    def _event(self, raw, topic, now, retained, *, isolate, packet=None):
         # 先隔離保留事件及不明旗標，避免占用合法即時包的修訂或去重紀錄。
         if retained is not False:
             if not isolate:
@@ -89,6 +96,10 @@ class SimulationHost(Receiver):
         json.loads(raw.decode("utf8"), object_pairs_hook=unique)
         # 暫存驗證結果。來源、開機身分與時間語義均通過後，才允許比對及寫入歷史。
         event = Receiver(self.cfg).accept(raw, topic, now, retained)
+        if packet is not None and not packet.matches_qos(1):
+            self.qos_incident_count += 1
+            self.qos_incidents.append((packet.qos, event))
+            return None
         eid, revision = event["event_id"], event["revision"]
         prior = self.events.get(eid)
         last = prior["revision"] if prior else 0
@@ -183,7 +194,7 @@ class Session:
         kind = topic.split("/")[-1]
         require(kind in ("command", "schedule") and topic == self.rx.topic(kind), "route")
         require(len(topic.encode()) <= 64 and len(packet.raw) <= LIMITS[kind], "size")
-        require(packet.qos == 1, "qos")
+        require(packet.matches_qos(1), "qos")
         msg = json.loads(packet.raw.decode(), object_pairs_hook=unique)
         VALIDATOR.validate(msg)
         encode(msg)
@@ -201,8 +212,8 @@ class Session:
             return values
         require(msg["target_boot_id"] == self.cfg["device_boot"], "boot")
         key = msg["command_id"]
-        if packet.retain:
-            self.rejection = (msg, "RETAINED")
+        if packet.retain is not False:
+            self.rejection = (msg, "RETAINED" if packet.retain is True else "RETAIN_UNKNOWN")
         elif key in self.commands:
             original, ack = self.commands[key]
             if original == msg:
@@ -265,7 +276,7 @@ class Session:
             rejected, why = self.rejection
             identifier = rejected["command_id"]
             ack = self.message("ack", **state, command_id=identifier, result="REJECTED", reason=why)
-            if why not in ("RETAINED", "ID_CONFLICT"):
+            if why not in ("RETAINED", "RETAIN_UNKNOWN", "ID_CONFLICT"):
                 self.commands[identifier] = rejected, ack
             self.enqueue(ack)
         if self.command:

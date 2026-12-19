@@ -15,6 +15,7 @@ from test_planner import schedule, KEY, EPOCH, START
 def incoming(m, **kw):
     # 此處建立的是合成的即時封包，保留包測試另外指定實收旗標。
     kw.setdefault("retain", False)
+    kw.setdefault("qos", 0 if m["kind"] == "telemetry" else 1)
     return Packet(Receiver().topic(m["kind"]), encode(m), **kw)
 
 
@@ -143,10 +144,10 @@ class MqttTests(unittest.TestCase):
         c = self.command()
         for t,p in enumerate([Packet("guava/esp01/command",c.raw),self.command(target_boot_id="old"),
             self.command(boot_id="old"),self.command(site_id="other"), Packet(c.topic,c.raw,0),
-            Packet(c.topic,b"x"*1025),Packet(c.topic,b"{"), Packet(c.topic,b'{"x":1,"x":2}')],1):
+            Packet(c.topic,b"x"*1025,1),Packet(c.topic,b"{",1), Packet(c.topic,b'{"x":1,"x":2}',1)],1):
             self.assertFalse(self.tick(t,p))
             self.assertTrue(self.session.error)
-        for t,(p,why) in enumerate([(Packet(c.topic,c.raw,retain=True),"RETAINED"),
+        for t,(p,why) in enumerate([(Packet(c.topic,c.raw,qos=1,retain=True),"RETAINED"),
                                     (self.command(lease_until=iso(EPOCH+901)),"LEASE"),
                                     (self.command(n=8,now=EPOCH-60),"STALE"),
                                     (self.command(n=9,now=EPOCH+60),"STALE")],10):

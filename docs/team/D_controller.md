@@ -205,3 +205,11 @@ MQTT v1.1 的 event 只接受實收旗標為布林 false 的封包。這是傳�
 - C 須在入庫前另行隔離保留事件，並將 Broker 實收旗標一路傳到 msg.retain。現有 C 匯出尚未傳遞，直接替換子流程會略過缺旗標的事件。正式聯測前需用保留包、同版即時包、重送及恢復驗證。共用 Receiver、契約及 C 的 flows.json 均未更動。
 
 修正前測試保存在 `28c9f52` 和 `54ad6ba`。沿用上方 runner 及環境執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_j01_j02.py -v` 及 `node --test tests/core/line.test.cjs`。完整 tests/core 另涵蓋嵌入 Node-RED 的通知測試。
+
+## 第六次審查 K01～K03
+
+- K01　ON、OFF、AUTO 只接受實收 retain 為布林 false。true 回 RETAINED，缺值或型別不符回 RETAIN_UNKNOWN。拒絕不占用命令 ID、不推進序號、不取代原 ACK，也不變更租期。排程仍可使用保留快照。
+- K02　環境光同毫秒同值可重讀，異值轉 SUSPECT，重讀 VALID 無法清除保護或重設觀察起點。明確故障仍優先。解除初次可疑須較新的有效樣本，確認故障後仍須連續健康樣本。實板由 A 確認時戳解析度。
+- K03　傳入 Packet 時須保留實收 QoS 整數，telemetry 用 0，其餘用 1。不可用布林值、浮點數或省略值代替。SimulationHost.consume 先排除保留與不明旗標事件，對通過來源、時間與內容驗證但 QoS 異常的即時事件累加 qos_incident_count，最近 64 筆 (QoS, 事件) 存於 qos_incidents。只在記憶體供診斷，重啟清空，不觸發通知、不占修訂版，同版合法重送可受理。原始 JSON 的 accept 介面不驗證 QoS。聯測時須與 C 核對訂閱 QoS、實收旗標及異常告警處置。
+
+修正前回歸提交為 `055d26f`。依上文重建 runner 後執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_k01_k03.py -v`，共 12 項。原版含子案例共 19 次失敗，修正後全數通過。
