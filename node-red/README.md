@@ -21,8 +21,25 @@ npm.cmd install --prefix .venv/nr --no-audit --no-fund --ignore-scripts node-red
 
 ## C Dashboard 與模擬裝置
 
-Dashboard 2.0 網址 http://127.0.0.1:1880/dashboard （只在本機）。「總覽」頁兩區：即時監測（缺值顯示未知、照度無模型顯示未校正、超過 60 秒標可能失聯）、燈具控制（按鈕只發 command，顯示 SENT → ACCEPTED → APPLIED，30 秒無回應標逾時未確認，不自動反向操作；遲到 ACK 不覆蓋目前狀態）。即時執行時 ingest.py 用 `--clock real` 依本機時間驗證命令期限；單元測試仍用 simulation.json 固定時間。
+Dashboard 2.0 網址 http://127.0.0.1:1880/dashboard （只在本機）。左側固定側欄六頁，右上主題鈕切換跟隨系統／淺色／深色（存在瀏覽器）。設計規範見 `ui/DESIGN_SYSTEM.md`。
 
-分頁「C 模擬裝置」是無硬體時的展示用 ESP32：每 10 秒 telemetry、上線 status，收到 command 回 ACCEPTED 再 APPLIED。只用 guava/sim/esp01/*，資料標 simulation，畫面標「模擬資料，非實測」。實機接上後停用此分頁。command_seq 以毫秒時間遞增，重啟後仍大於舊值。
+| 頁 | 內容 |
+|---|---|
+| 總覽 | 第一層狀態列（燈具實際狀態只看燈旁回饋、控制策略五種、裝置連線、資料有效性）、環境感測、燈具控制、最近 5 筆紀錄 |
+| 環境監控 | 六項數值（缺值顯示未知，照度無模型顯示不提供）、逐來源健康 |
+| 燈具控制 | 四步：要求送出 → ACK → 燈旁回饋 → 結果判定；命令紀錄 10 筆與判定規則。30 秒無回應判逾時，不自動反向操作；遲到 ACK 只更新原單 |
+| 日照排程 | 最新 schedule 的版本、來源、期限、三日日出日落、日落校正；未收到顯示空狀態 |
+| 歷史紀錄 | 本次啟動後記憶體紀錄 50 筆，依類型篩選（重啟清空） |
+| 設備診斷 | MQTT 連線、入庫程式、裝置、寫入筆數、拒收（中文原因＋代碼）、裝置時鐘 |
 
-TODO C：入庫成功的 event 接 D 子流程（取代測試路由）、日落校正／歷史與節能／異常通知三區、CSV 匯出、實測模式可信時間來源。
+即時執行時 ingest.py 用 `--clock real` 依本機時間驗證；單元測試仍用 simulation.json 固定時間。
+
+改畫面：編修 `ui/build_ui.py`，執行 `.venv\Scripts\python.exe node-red/ui/build_ui.py`（改寫 platform.json 的 C Dashboard 與模擬裝置節點，重複執行結果相同），再跑 merge.py 與 import.cjs。
+
+分頁「C 模擬裝置」是無硬體時的展示用 ESP32：每 10 秒 telemetry、上線 status，收到 command 回 ACCEPTED 再 APPLIED。只用 guava/sim/esp01/*，資料標 simulation，畫面標「模擬資料，非實測」。實機接上後停用此分頁。command_seq 以毫秒時間遞增，重啟後仍大於舊值。平台與模擬裝置共用同一 Broker 連線，兩個重疊訂閱會讓命令到兩次，模擬裝置前的「命令去重」依 command_id 只處理一次。
+
+TODO C（輸入／輸出／通過條件）：
+- 入庫成功的 event 接 D 子流程，取代測試路由；通過：import.cjs 驗證 event 經子流程得到 MOCK_ONLY。
+- 歷史紀錄頁改查 SQLite（依時間範圍）並匯出 CSV；通過：匯出檔與資料庫筆數一致。
+- 節能估算（T14）與異常通知區；實測模式的可信時間來源。
+- 「入庫成功」「狀態節點」以跨分頁連線接平台狀態函式，之後可改用 link 節點便於閱讀。

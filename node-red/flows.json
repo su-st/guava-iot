@@ -251,7 +251,8 @@
         "c200000000000020"
       ],
       [
-        "c100000000000007"
+        "c100000000000007",
+        "c200000000000020"
       ]
     ]
   },
@@ -317,7 +318,7 @@
     ],
     "showPathInSidebar": false,
     "headerContent": "page",
-    "navigationStyle": "default",
+    "navigationStyle": "fixed",
     "titleBarStyle": "default",
     "showReconnectNotification": true,
     "notificationDisplayTime": 1,
@@ -331,10 +332,10 @@
     "name": "芭樂園綠",
     "colors": {
       "surface": "#475844",
-      "primary": "#475844",
-      "bgPage": "#fcf7f0",
+      "primary": "#1F4A3B",
+      "bgPage": "#F4F5EF",
       "groupBg": "#ffffff",
-      "groupOutline": "#dedcca"
+      "groupOutline": "#E3E5DC"
     },
     "sizes": {
       "density": "default",
@@ -345,76 +346,12 @@
     }
   },
   {
-    "id": "c200000000000003",
-    "type": "ui-page",
-    "name": "總覽",
-    "ui": "c200000000000001",
-    "path": "/overview",
-    "icon": "home",
-    "layout": "grid",
-    "theme": "c200000000000002",
-    "breakpoints": [
-      {
-        "name": "Default",
-        "px": "0",
-        "cols": "3"
-      },
-      {
-        "name": "Tablet",
-        "px": "576",
-        "cols": "6"
-      },
-      {
-        "name": "Small Desktop",
-        "px": "768",
-        "cols": "9"
-      },
-      {
-        "name": "Desktop",
-        "px": "1024",
-        "cols": "12"
-      }
-    ],
-    "order": 1,
-    "className": "",
-    "visible": "true",
-    "disabled": "false"
-  },
-  {
-    "id": "c200000000000004",
-    "type": "ui-group",
-    "name": "即時監測",
-    "page": "c200000000000003",
-    "width": "6",
-    "height": "1",
-    "order": 1,
-    "showTitle": true,
-    "className": "",
-    "visible": "true",
-    "disabled": "false",
-    "groupType": "default"
-  },
-  {
-    "id": "c200000000000005",
-    "type": "ui-group",
-    "name": "燈具控制",
-    "page": "c200000000000003",
-    "width": "6",
-    "height": "1",
-    "order": 2,
-    "showTitle": true,
-    "className": "",
-    "visible": "true",
-    "disabled": "false",
-    "groupType": "default"
-  },
-  {
     "id": "c200000000000020",
     "type": "function",
     "z": "c200000000000000",
     "name": "平台狀態",
-    "func": "// 依入庫成功的訊息更新兩個區塊；遲到 ACK 只歸原單，不覆蓋目前狀態\nconst st = context.get('st') || { telemetry: null, status: null, received: null };\nconst c = context.get('ctl') || { mode: null, lamp_command: null, lamp_feedback: null, cmd: null };\nconst now = Date.now();\nif (msg.topic === 'ui/command') {\n    c.cmd = Object.assign({ sent: now }, msg.payload);\n} else if (msg.topic === 'tick') {\n    if (c.cmd && (c.cmd.stage === 'SENT' || c.cmd.stage === 'ACCEPTED') && now - c.cmd.sent > 30000) c.cmd.stage = 'TIMEOUT';\n} else {\n    const r = msg.payload, m = r.message;\n    if (r.kind === 'telemetry') {\n        st.telemetry = m; st.received = now;\n        global.set('device_boot', m.boot_id);\n        if (!c.cmd || c.cmd.stage === 'APPLIED' || c.cmd.stage === 'TIMEOUT' || c.cmd.stage === 'REJECTED' || c.cmd.stage === 'FAILED')\n            Object.assign(c, { mode: m.mode, lamp_command: m.lamp_command, lamp_feedback: m.lamp_feedback });\n    } else if (r.kind === 'status') {\n        st.status = m; st.received = now;\n        global.set('device_boot', m.online ? m.boot_id : null);\n    } else if (r.kind === 'ack') {\n        if (c.cmd && c.cmd.command_id === m.command_id) {\n            c.cmd.stage = m.result; c.cmd.reason = m.reason;\n            Object.assign(c, { mode: m.mode, lamp_command: m.lamp_command, lamp_feedback: m.lamp_feedback });\n        }\n    } else return null;\n}\ncontext.set('st', st); context.set('ctl', c);\nreturn [{ payload: st }, { payload: c }];",
-    "outputs": 2,
+    "func": "// 依入庫結果更新共用狀態；所有頁面卡片共用。遲到 ACK 只歸原單，不覆蓋目前狀態\nconst now = Date.now();\nconst p = context.get('p') || { started: now, telemetry: null, status: null, schedule: null, scheduleAt: null, received: null,\n    ctl: { mode: null, lamp_command: null, lamp_feedback: null, cmd: null }, cmds: [], log: [], counts: {}, dupes: 0, rejects: 0, lastReject: null, nodes: {} };\nconst c = p.ctl;\nconst done = s => ['APPLIED', 'TIMEOUT', 'REJECTED', 'FAILED', 'NO_DEVICE'].includes(s);\nconst log = (cat, cls, text) => { p.log.unshift({ t: now, cat, cls, text }); if (p.log.length > 50) p.log.length = 50; };\nif (msg.payload && typeof msg.payload.ok === 'boolean' && !p.nodes.ingest) p.nodes.ingest = { fill: 'green', text: 'running', t: now, inferred: true };\nif (msg.payload && typeof msg.payload.ok === 'boolean' && p.nodes.ingest && p.nodes.ingest.inferred) p.nodes.ingest.t = now;\nconst lampTxt = x => ({ ON: '亮', OFF: '滅', UNKNOWN: '未知', PENDING: '確認中' }[x] || '未知');\nconst stTxt = x => { const k = String(x || '').replace(/^node-red:common\\.status\\./, ''); return { connected: '已連線', disconnected: '已中斷', connecting: '連線中', running: '執行中', stopped: '已停止', error: '錯誤' }[k] || k; };\nconst opTxt = { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' };\nconst ackTxt = { ACCEPTED: '已受理', APPLIED: '已執行', REJECTED: '被拒絕', FAILED: '執行失敗' };\n\nif (msg.status) {                                   // 節點狀態（MQTT 連線、入庫程式）\n    const key = msg.status.source.id === 'c100000000000002' ? 'mqtt' : 'ingest';\n    const prev = p.nodes[key];\n    p.nodes[key] = { fill: msg.status.fill, text: msg.status.text, t: now };\n    if (!prev || prev.text !== msg.status.text) {\n        const bad = msg.status.fill === 'red';\n        log('system', bad ? 'error' : (msg.status.fill === 'green' ? 'ok' : 'pending'), (key === 'mqtt' ? 'MQTT 連線：' : '入庫程式：') + stTxt(msg.status.text));\n    }\n} else if (msg.topic === 'ui/command') {\n    c.cmd = Object.assign({ sent: now }, msg.payload);\n    p.cmds.unshift(c.cmd); if (p.cmds.length > 10) p.cmds.length = 10;\n    if (c.cmd.stage === 'NO_DEVICE') log('control', 'error', opTxt[c.cmd.operation] + '：裝置未上線，沒有送出');\n    else log('control', 'pending', '送出命令：' + opTxt[c.cmd.operation] + '（' + c.cmd.command_id + '）');\n} else if (msg.topic === 'tick') {\n    if (!(c.cmd && !done(c.cmd.stage) && now - c.cmd.sent > 30000)) return null;\n    c.cmd.stage = 'TIMEOUT';\n    log('control', 'error', opTxt[c.cmd.operation] + ' 逾時：30 秒沒有回應，不自動反向操作');\n} else if (msg.payload && msg.payload.ok === false) {   // 拒收\n    const RS = { boot: '開機識別不符', coverage: '排程天數不足', delta: '日落差異過大', duplicate: '重複訊息', expired: '時間已過期',\n        gap: '排程日期不連續', lease: '手動租期不合法', old_schedule: '排程版本較舊', recovery: '事件恢復順序錯誤', size: '訊息過大',\n        stale: '訊息過舊', start: '事件開始資料錯誤', timezone: '時區不符', route: '主題與內容不符', conflict: '同序號內容不同',\n        envelope: '封包格式錯誤', revision: '事件版本倒退', seq: '序號倒退' };\n    const code = String(msg.payload.reason || '未知'), base = code.split(':')[0];\n    const zh = base === 'schema' ? '格式不符' : (RS[base] || '未分類');\n    p.rejects++; p.lastReject = { t: now, reason: zh + '（' + code + '）', topic: msg.payload.topic || '' };\n    log('data', 'warn', '拒收訊息：' + p.lastReject.reason + (p.lastReject.topic ? '（' + p.lastReject.topic.split('/').pop() + '）' : ''));\n} else {\n    const r = msg.payload, m = r.message;\n    if (!m) return null;\n    if (r.stored === false) { p.dupes++; context.set('p', p); return null; }   // QoS1 重送：已入庫過，只計數\n    p.counts[r.kind] = (p.counts[r.kind] || 0) + 1;\n    if (r.kind === 'telemetry') {\n        const old = p.telemetry;\n        p.telemetry = m; p.received = now;\n        global.set('device_boot', m.boot_id);\n        if (!c.cmd || done(c.cmd.stage)) Object.assign(c, { mode: m.mode, lamp_command: m.lamp_command, lamp_feedback: m.lamp_feedback });\n        if (old && old.control_strategy !== m.control_strategy) log('device', m.control_strategy === 'BLOCKED' ? 'error' : (['HOLD', 'S0'].includes(m.control_strategy) ? 'warn' : 'ok'), '控制策略：' + old.control_strategy + ' → ' + m.control_strategy);\n        if (old && old.lamp_feedback !== m.lamp_feedback) log('device', 'idle', '燈旁回饋：' + lampTxt(old.lamp_feedback) + ' → ' + lampTxt(m.lamp_feedback));\n        if (old && old.ambient_health !== m.ambient_health) log('data', m.ambient_health === 'VALID' ? 'ok' : 'warn', '環境光：' + old.ambient_health + ' → ' + m.ambient_health);\n    } else if (r.kind === 'status') {\n        const old = p.status;\n        p.status = m; p.received = now;\n        global.set('device_boot', m.online ? m.boot_id : null);\n        if (!old || old.online !== m.online || old.boot_id !== m.boot_id) log('device', m.online ? 'ok' : 'error', m.online ? '裝置上線（開機 ' + m.boot_id + '）' : '裝置離線');\n    } else if (r.kind === 'ack') {\n        const target = p.cmds.find(x => x.command_id === m.command_id);\n        if (!target) return null;\n        target.stage = m.result; target.reason = m.reason;\n        if (m.result === 'APPLIED') target.fb = m.lamp_feedback;\n        log('control', { APPLIED: 'ok', ACCEPTED: 'pending' }[m.result] || 'error', 'ACK ' + (ackTxt[m.result] || m.result) + '：' + opTxt[target.operation] + (m.reason ? '（' + m.reason + '）' : ''));\n        if (c.cmd !== target) { context.set('p', p); return { payload: p }; }   // 遲到 ACK：只更新原單\n        Object.assign(c, { mode: m.mode, lamp_command: m.lamp_command, lamp_feedback: m.lamp_feedback });\n    } else if (r.kind === 'event') {\n        const sev = String(m.severity || '').toUpperCase();\n        log('device', /CRIT|ERR|HIGH/.test(sev) ? 'error' : (/WARN|MED/.test(sev) ? 'warn' : 'ok'), '事件 ' + m.event_type + '（' + m.phase + '）' + (m.action ? '：' + m.action : ''));\n    } else if (r.kind === 'schedule') {\n        p.schedule = m; p.scheduleAt = now;\n        log('data', 'ok', '收到日落排程 v' + m.schedule_version + '（' + m.source + '）');\n    } else return null;\n}\ncontext.set('p', p);\nreturn { payload: p };",
+    "outputs": 1,
     "timeout": 0,
     "noerr": 0,
     "initialize": "",
@@ -424,59 +361,18 @@
     "y": 100,
     "wires": [
       [
-        "c200000000000021"
-      ],
-      [
-        "c200000000000022"
+        "c200000000000024",
+        "c200000000000021",
+        "c200000000000022",
+        "c200000000000025",
+        "c200000000000070",
+        "c200000000000071",
+        "c200000000000072",
+        "c200000000000073",
+        "c200000000000074",
+        "c200000000000075",
+        "c200000000000076"
       ]
-    ]
-  },
-  {
-    "id": "c200000000000021",
-    "type": "ui-template",
-    "z": "c200000000000000",
-    "group": "c200000000000004",
-    "page": "",
-    "ui": "",
-    "name": "即時監測卡",
-    "order": 1,
-    "width": "6",
-    "height": "0",
-    "head": "",
-    "format": "<template>\n <div>\n  <div class=\"gv-grid\">\n    <div v-for=\"r in rows\" :key=\"r.k\" class=\"gv-cell\">\n      <div class=\"gv-label\">{{ r.k }}</div>\n      <div class=\"gv-val\" :class=\"{ 'gv-unknown': r.unknown }\">{{ r.v }}</div>\n    </div>\n  </div>\n  <div class=\"gv-foot\" :class=\"{ 'gv-warn': stale }\">最後更新：{{ last }}（{{ age }}）</div>\n  <div class=\"gv-tag\" v-if=\"sim\">模擬資料，非實測</div>\n </div>\n</template>\n<script>\nexport default {\n  data() { return { now: Date.now() } },\n  mounted() { this.timer = setInterval(() => { this.now = Date.now() }, 1000) },\n  unmounted() { clearInterval(this.timer) },\n  computed: {\n    s() { return (this.msg && this.msg.payload) || {} },\n    t() { return this.s.telemetry || {} },\n    sim() { return this.t.data_source === 'simulation' },\n    rows() {\n      const t = this.t, st = this.s.status\n      const v = (x, u = '') => (x === null || x === undefined) ? null : String(x) + u\n      const row = (k, x) => ({ k, v: x == null ? '未知' : x, unknown: x == null })\n      const lux = t.kind ? (t.lux_estimate_valid ? v(t.ambient_lux_estimated, ' lx') : '未校正（僅 ADC）') : null\n      const strat = { NORMAL: '正常', S0: '備援 S0', SAFE_OFF: '安全關閉' }\n      return [\n        row('裝置連線', st ? (st.online ? '上線' : '離線') : null),\n        row('環境光 ADC', v(t.ambient_raw)),\n        row('估算照度', lux),\n        row('溫度', v(t.temperature_c, ' °C')),\n        row('空氣濕度', v(t.humidity_pct, ' %')),\n        row('土壤 ADC', v(t.soil_raw)),\n        row('控制策略', t.control_strategy ? (strat[t.control_strategy] || t.control_strategy) : null),\n        row('時間來源', t.kind ? (t.time_valid ? t.time_source : '時間無效') : null)\n      ]\n    },\n    last() { return this.s.received ? new Date(this.s.received).toLocaleTimeString('zh-TW', { hour12: false }) : '尚無資料' },\n    sec() { return this.s.received ? Math.max(0, Math.round((this.now - this.s.received) / 1000)) : null },\n    stale() { return this.sec !== null && this.sec > 60 },\n    age() { return this.sec === null ? '—' : (this.stale ? this.sec + ' 秒前，可能失聯' : this.sec + ' 秒前') }\n  }\n}\n</script>\n<style>\n.gv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }\n.gv-cell { background: #f1f0e6; border-radius: 8px; padding: 8px 12px; }\n.gv-label { font-size: 13px; color: #6b7258; }\n.gv-val { font-size: 22px; font-weight: 600; color: #2f3b2c; }\n.gv-unknown { color: #9a9a8c; font-weight: 400; }\n.gv-foot { margin-top: 10px; font-size: 13px; color: #6b7258; }\n.gv-warn { color: #b3261e; font-weight: 600; }\n.gv-tag { margin-top: 6px; display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #fff3cd; color: #7a5b00; }\n</style>",
-    "storeOutMessages": true,
-    "passthru": false,
-    "resendOnRefresh": true,
-    "templateScope": "local",
-    "className": "",
-    "x": 560,
-    "y": 80,
-    "wires": [
-      []
-    ]
-  },
-  {
-    "id": "c200000000000022",
-    "type": "ui-template",
-    "z": "c200000000000000",
-    "group": "c200000000000005",
-    "page": "",
-    "ui": "",
-    "name": "燈具狀態卡",
-    "order": 1,
-    "width": "6",
-    "height": "0",
-    "head": "",
-    "format": "<template>\n <div>\n  <div class=\"gc-row\">\n    <div class=\"gc-box\"><div class=\"gc-label\">模式</div><div class=\"gc-val\">{{ modeText }}</div></div>\n    <div class=\"gc-box\"><div class=\"gc-label\">控制端要求</div><div class=\"gc-val\">{{ lamp(c.lamp_command) }}</div></div>\n    <div class=\"gc-box\"><div class=\"gc-label\">燈旁回饋（實際）</div><div class=\"gc-val\" :class=\"fbClass\">{{ lamp(c.lamp_feedback) }}</div></div>\n  </div>\n  <div class=\"gc-mismatch\" v-if=\"mismatch\">注意：要求與實際回饋不一致</div>\n  <div class=\"gc-cmd\" v-if=\"cmd\">\n    最近命令：<b>{{ opText[cmd.operation] || cmd.operation }}</b>（{{ cmd.command_id }}）\n    <span class=\"gc-stage\" :class=\"'st-' + cmd.stage\">{{ stageText }}</span>\n  </div>\n  <div class=\"gc-cmd\" v-else>尚未送出命令。按鈕只送出請求，以 ESP32 回應與燈旁回饋為準。</div>\n </div>\n</template>\n<script>\nexport default {\n  data() { return { opText: { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' } } },\n  computed: {\n    c() { return (this.msg && this.msg.payload) || {} },\n    cmd() { return this.c.cmd },\n    modeText() { return { AUTO: '自動', MANUAL: '手動' }[this.c.mode] || '未知' },\n    mismatch() { const a = this.c.lamp_command, b = this.c.lamp_feedback; return (a === 'ON' || a === 'OFF') && (b === 'ON' || b === 'OFF') && a !== b },\n    fbClass() { return { 'gc-on': this.c.lamp_feedback === 'ON' } },\n    stageText() {\n      const s = this.cmd.stage\n      const map = { SENT: '已送出，等待 ACK', ACCEPTED: 'ACCEPTED 已受理', APPLIED: 'APPLIED 已執行', REJECTED: 'REJECTED 被拒絕', FAILED: 'FAILED 執行失敗', TIMEOUT: '逾時未確認（不自動反向操作）', NO_DEVICE: '裝置未上線，未送出' }\n      return (map[s] || s) + (this.cmd.reason ? '：' + this.cmd.reason : '')\n    }\n  },\n  methods: { lamp(x) { return { ON: '亮', OFF: '滅', UNKNOWN: '未知', PENDING: '確認中' }[x] || '未知' } }\n}\n</script>\n<style>\n.gc-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }\n.gc-box { background: #f1f0e6; border-radius: 8px; padding: 8px 12px; }\n.gc-label { font-size: 13px; color: #6b7258; }\n.gc-val { font-size: 22px; font-weight: 600; color: #2f3b2c; }\n.gc-on { color: #2e7d32; }\n.gc-mismatch { margin-top: 8px; color: #b3261e; font-weight: 600; }\n.gc-cmd { margin-top: 10px; font-size: 14px; color: #2f3b2c; }\n.gc-stage { margin-left: 6px; padding: 2px 8px; border-radius: 10px; background: #e8eadf; }\n.st-APPLIED { background: #d7f0d9; } .st-REJECTED, .st-FAILED, .st-TIMEOUT, .st-NO_DEVICE { background: #fde2e0; }\n</style>",
-    "storeOutMessages": true,
-    "passthru": false,
-    "resendOnRefresh": true,
-    "templateScope": "local",
-    "className": "",
-    "x": 560,
-    "y": 140,
-    "wires": [
-      []
     ]
   },
   {
@@ -500,123 +396,6 @@
     "wires": [
       [
         "c200000000000020"
-      ]
-    ]
-  },
-  {
-    "id": "c200000000000030",
-    "type": "ui-button",
-    "z": "c200000000000000",
-    "group": "c200000000000005",
-    "name": "手動開燈",
-    "label": "手動開燈",
-    "order": 2,
-    "width": "2",
-    "height": "1",
-    "emulateClick": false,
-    "tooltip": "",
-    "color": "",
-    "bgcolor": "",
-    "className": "",
-    "icon": "",
-    "iconPosition": "left",
-    "payload": "ON",
-    "payloadType": "str",
-    "topic": "",
-    "topicType": "str",
-    "buttonColor": "",
-    "textColor": "",
-    "iconColor": "",
-    "enableClick": true,
-    "enablePointerdown": false,
-    "pointerdownPayload": "",
-    "pointerdownPayloadType": "str",
-    "enablePointerup": false,
-    "pointerupPayload": "",
-    "pointerupPayloadType": "str",
-    "x": 130,
-    "y": 240,
-    "wires": [
-      [
-        "c200000000000040"
-      ]
-    ]
-  },
-  {
-    "id": "c200000000000031",
-    "type": "ui-button",
-    "z": "c200000000000000",
-    "group": "c200000000000005",
-    "name": "手動關燈",
-    "label": "手動關燈",
-    "order": 3,
-    "width": "2",
-    "height": "1",
-    "emulateClick": false,
-    "tooltip": "",
-    "color": "",
-    "bgcolor": "",
-    "className": "",
-    "icon": "",
-    "iconPosition": "left",
-    "payload": "OFF",
-    "payloadType": "str",
-    "topic": "",
-    "topicType": "str",
-    "buttonColor": "",
-    "textColor": "",
-    "iconColor": "",
-    "enableClick": true,
-    "enablePointerdown": false,
-    "pointerdownPayload": "",
-    "pointerdownPayloadType": "str",
-    "enablePointerup": false,
-    "pointerupPayload": "",
-    "pointerupPayloadType": "str",
-    "x": 130,
-    "y": 280,
-    "wires": [
-      [
-        "c200000000000040"
-      ]
-    ]
-  },
-  {
-    "id": "c200000000000032",
-    "type": "ui-button",
-    "z": "c200000000000000",
-    "group": "c200000000000005",
-    "name": "返回自動",
-    "label": "返回自動",
-    "order": 4,
-    "width": "2",
-    "height": "1",
-    "emulateClick": false,
-    "tooltip": "",
-    "color": "",
-    "bgcolor": "",
-    "className": "",
-    "icon": "",
-    "iconPosition": "left",
-    "payload": "AUTO",
-    "payloadType": "str",
-    "topic": "",
-    "topicType": "str",
-    "buttonColor": "",
-    "textColor": "",
-    "iconColor": "",
-    "enableClick": true,
-    "enablePointerdown": false,
-    "pointerdownPayload": "",
-    "pointerdownPayloadType": "str",
-    "enablePointerup": false,
-    "pointerupPayload": "",
-    "pointerupPayloadType": "str",
-    "x": 130,
-    "y": 320,
-    "wires": [
-      [
-        "c200000000000040"
       ]
     ]
   },
@@ -733,7 +512,7 @@
     "y": 160,
     "wires": [
       [
-        "c300000000000004"
+        "c300000000000010"
       ]
     ]
   },
@@ -742,7 +521,7 @@
     "type": "function",
     "z": "c300000000000000",
     "name": "模擬 ESP32",
-    "func": "// 模擬裝置：無硬體時展示用，只發布 guava/sim/esp01/*，非實測\nconst iso = d => new Date(d + 8 * 3600e3).toISOString().replace(/\\.\\d{3}Z$/, '+08:00');\nconst s = context.get('s') || { mode: 'AUTO', lamp: 'ON', seq: 0, boot: Date.now() };\nconst nextSeq = () => { s.seq = Math.max(Date.now(), s.seq + 1); return s.seq; };\nconst base = () => ({ schema_version: '1.1', device_id: 'esp01', site_id: 'sim-site', data_source: 'simulation',\n    boot_id: 'sim-01', seq: nextSeq(), timestamp: iso(Date.now()), time_valid: true });\nconst pub = (kind, m) => ({ topic: 'guava/sim/esp01/' + kind, payload: JSON.stringify(m), qos: kind === 'telemetry' ? 0 : 1, retain: kind === 'status' });\nlet out = [];\nif (msg.topic === 'tick') {\n    const t = Object.assign(base(), {\n        ambient_health: 'VALID', control_strategy: 'NORMAL',\n        decision_reason: s.mode === 'MANUAL' ? 'MANUAL_LEASE' : 'DARK_CONFIRMED',\n        schedule_valid: true, candidate_s1: null, candidate_s2: null,\n        lamp_command: s.lamp, lamp_feedback: s.lamp, mode: s.mode, config_version: 'sim-c1', schedule_version: 3,\n        uptime_ms: Date.now() - s.boot, firmware_version: 'sim-fw',\n        ambient_raw: 1800 + Math.round(Math.random() * 100), ambient_lux: null, ambient_lux_estimated: null,\n        lux_model_version: null, lux_reference_type: null, lux_estimate_valid: false, ambient_sensor_ok: true,\n        lamp_sensor_raw: s.lamp === 'ON' ? 2800 : 300, lamp_sensor_role: 'LAMP_FEEDBACK', ambient_aux_valid: false,\n        soil_raw: 1750, soil_relative_pct: null, temperature_c: 26, humidity_pct: 78,\n        channel_age_ms: { ambient: 0, lamp: 0, soil: 10, dht: 500 },\n        channel_health: { lamp: 'VALID', soil: 'VALID', dht: 'VALID' },\n        time_source: 'NTP', kind: 'telemetry', normal_source: 'FIELD', calibration_source: 'CWA' });\n    out.push(pub('telemetry', t));\n} else if (msg.topic === 'online') {\n    out.push(pub('status', Object.assign(base(), { online: true, uptime_ms: Date.now() - s.boot,\n        time_source: 'NTP', schedule_version: 3, schedule_valid: true, active_event_ids: [], error: null, kind: 'status' })));\n} else {\n    let c; try { c = JSON.parse(msg.payload); } catch (e) { return null; }\n    if (c.kind !== 'command') return null;\n    const ack = (result, reason) => Object.assign(base(), { command_id: c.command_id, result, reason,\n        mode: s.mode, lamp_command: s.lamp, lamp_feedback: s.lamp, kind: 'ack' });\n    if (c.target_boot_id !== 'sim-01') { node.send([pub('ack', ack('REJECTED', 'WRONG_BOOT'))]); return null; }\n    node.send([pub('ack', ack('ACCEPTED', 'QUEUED'))]);\n    setTimeout(() => {\n        s.mode = c.operation === 'AUTO' ? 'AUTO' : 'MANUAL';\n        s.lamp = c.operation === 'OFF' ? 'OFF' : 'ON';\n        context.set('s', s);\n        node.send([pub('ack', ack('APPLIED', 'DONE'))]);\n    }, 1500);\n}\ncontext.set('s', s);\nreturn out.length ? [out] : null;",
+    "func": "// 模擬裝置：無硬體時展示用，只發布 guava/sim/esp01/*，非實測\nconst iso = d => new Date(d + 8 * 3600e3).toISOString().replace(/\\.\\d{3}Z$/, '+08:00');\nconst s = context.get('s') || { mode: 'AUTO', lamp: 'ON', seq: 0, boot: Date.now() };\nconst nextSeq = () => { s.seq = Math.max(Date.now(), s.seq + 1); return s.seq; };\nconst base = () => ({ schema_version: '1.1', device_id: 'esp01', site_id: 'sim-site', data_source: 'simulation',\n    boot_id: 'sim-01', seq: nextSeq(), timestamp: iso(Date.now()), time_valid: true });\nconst pub = (kind, m) => ({ topic: 'guava/sim/esp01/' + kind, payload: JSON.stringify(m), qos: kind === 'telemetry' ? 0 : 1, retain: kind === 'status' });\nlet out = [];\nif (msg.topic === 'tick') {\n    const t = Object.assign(base(), {\n        ambient_health: 'VALID', control_strategy: s.mode === 'MANUAL' ? 'MANUAL' : 'NORMAL',\n        decision_reason: s.mode === 'MANUAL' ? 'MANUAL_LEASE' : 'DARK_CONFIRMED',\n        schedule_valid: true, candidate_s1: null, candidate_s2: null,\n        lamp_command: s.lamp, lamp_feedback: s.lamp, mode: s.mode, config_version: 'sim-c1', schedule_version: 3,\n        uptime_ms: Date.now() - s.boot, firmware_version: 'sim-fw',\n        ambient_raw: 1800 + Math.round(Math.random() * 100), ambient_lux: null, ambient_lux_estimated: null,\n        lux_model_version: null, lux_reference_type: null, lux_estimate_valid: false, ambient_sensor_ok: true,\n        lamp_sensor_raw: s.lamp === 'ON' ? 2800 : 300, lamp_sensor_role: 'LAMP_FEEDBACK', ambient_aux_valid: false,\n        soil_raw: 1750, soil_relative_pct: null, temperature_c: 26, humidity_pct: 78,\n        channel_age_ms: { ambient: 0, lamp: 0, soil: 10, dht: 500 },\n        channel_health: { lamp: 'VALID', soil: 'VALID', dht: 'VALID' },\n        time_source: 'NTP', kind: 'telemetry', normal_source: 'FIELD', calibration_source: 'CWA' });\n    out.push(pub('telemetry', t));\n} else if (msg.topic === 'online') {\n    out.push(pub('status', Object.assign(base(), { online: true, uptime_ms: Date.now() - s.boot,\n        time_source: 'NTP', schedule_version: 3, schedule_valid: true, active_event_ids: [], error: null, kind: 'status' })));\n} else {\n    let c; try { c = JSON.parse(msg.payload); } catch (e) { return null; }\n    if (c.kind !== 'command') return null;\n    const ack = (result, reason) => Object.assign(base(), { command_id: c.command_id, result, reason,\n        mode: s.mode, lamp_command: s.lamp, lamp_feedback: s.lamp, kind: 'ack' });\n    if (c.target_boot_id !== 'sim-01') { node.send([pub('ack', ack('REJECTED', 'WRONG_BOOT'))]); return null; }\n    node.send([pub('ack', ack('ACCEPTED', 'QUEUED'))]);\n    setTimeout(() => {\n        s.mode = c.operation === 'AUTO' ? 'AUTO' : 'MANUAL';\n        s.lamp = c.operation === 'OFF' ? 'OFF' : 'ON';\n        context.set('s', s);\n        node.send([pub('ack', ack('APPLIED', 'DONE'))]);\n    }, 1500);\n}\ncontext.set('s', s);\nreturn out.length ? [out] : null;",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -774,5 +553,668 @@
     "x": 540,
     "y": 120,
     "wires": []
+  },
+  {
+    "id": "c200000000000003",
+    "type": "ui-page",
+    "name": "總覽",
+    "ui": "c200000000000001",
+    "path": "/overview",
+    "icon": "view-dashboard-outline",
+    "layout": "grid",
+    "theme": "c200000000000002",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "6"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 1,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "c200000000000050",
+    "type": "ui-page",
+    "name": "環境監控",
+    "ui": "c200000000000001",
+    "path": "/monitor",
+    "icon": "chart-line",
+    "layout": "grid",
+    "theme": "c200000000000002",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "6"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 2,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "c200000000000051",
+    "type": "ui-page",
+    "name": "燈具控制",
+    "ui": "c200000000000001",
+    "path": "/control",
+    "icon": "lightbulb-outline",
+    "layout": "grid",
+    "theme": "c200000000000002",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "6"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 3,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "c200000000000052",
+    "type": "ui-page",
+    "name": "日照排程",
+    "ui": "c200000000000001",
+    "path": "/schedule",
+    "icon": "weather-sunset",
+    "layout": "grid",
+    "theme": "c200000000000002",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "6"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 4,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "c200000000000053",
+    "type": "ui-page",
+    "name": "歷史紀錄",
+    "ui": "c200000000000001",
+    "path": "/history",
+    "icon": "history",
+    "layout": "grid",
+    "theme": "c200000000000002",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "6"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 5,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "c200000000000054",
+    "type": "ui-page",
+    "name": "設備診斷",
+    "ui": "c200000000000001",
+    "path": "/devices",
+    "icon": "stethoscope",
+    "layout": "grid",
+    "theme": "c200000000000002",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "6"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 6,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "c200000000000006",
+    "type": "ui-group",
+    "name": "系統狀態",
+    "page": "c200000000000003",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": false,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000004",
+    "type": "ui-group",
+    "name": "環境感測",
+    "page": "c200000000000003",
+    "width": "6",
+    "height": "1",
+    "order": 2,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000005",
+    "type": "ui-group",
+    "name": "燈具控制",
+    "page": "c200000000000003",
+    "width": "6",
+    "height": "1",
+    "order": 3,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000007",
+    "type": "ui-group",
+    "name": "最近紀錄",
+    "page": "c200000000000003",
+    "width": "12",
+    "height": "1",
+    "order": 4,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000060",
+    "type": "ui-group",
+    "name": "即時感測",
+    "page": "c200000000000050",
+    "width": "7",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000061",
+    "type": "ui-group",
+    "name": "資料來源健康",
+    "page": "c200000000000050",
+    "width": "5",
+    "height": "1",
+    "order": 2,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000062",
+    "type": "ui-group",
+    "name": "綠光驅蛾燈",
+    "page": "c200000000000051",
+    "width": "7",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000063",
+    "type": "ui-group",
+    "name": "命令紀錄",
+    "page": "c200000000000051",
+    "width": "5",
+    "height": "1",
+    "order": 2,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000064",
+    "type": "ui-group",
+    "name": "日落排程與校正",
+    "page": "c200000000000052",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000065",
+    "type": "ui-group",
+    "name": "事件與操作紀錄",
+    "page": "c200000000000053",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000066",
+    "type": "ui-group",
+    "name": "系統元件",
+    "page": "c200000000000054",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false",
+    "groupType": "default"
+  },
+  {
+    "id": "c200000000000024",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000006",
+    "page": "",
+    "ui": "",
+    "name": "系統狀態列",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"note\" v-if=\"sim\" style=\"margin-bottom:10px\"><v-icon icon=\"mdi-flask-outline\" size=\"18\"/>\n   <span><b>模擬資料，非實測。</b>目前沒有連接實體裝置，數值由 C 的模擬裝置產生。</span></div>\n  <div class=\"bar\">\n   <div v-for=\"t in tiles\" :key=\"t.k\" class=\"tile\" :class=\"t.cls\" role=\"status\" :aria-label=\"t.k + '：' + t.v\">\n    <div class=\"k\">{{ t.k }}</div>\n    <div class=\"v\"><v-icon :icon=\"t.icon\" size=\"22\"/> {{ t.v }}</div>\n    <div class=\"d\">{{ t.d }}</div>\n   </div>\n  </div>\n </div>\n</template>\n<script>\nexport default {\n data() { return { now: Date.now() } },\n mounted() { this.timer = setInterval(() => { this.now = Date.now() }, 1000) },\n unmounted() { clearInterval(this.timer) },\n computed: {\n  p() { return (this.msg && this.msg.payload) || {} },\n  t() { return this.p.telemetry || null },\n  sim() { return !!this.t && this.t.data_source === 'simulation' },\n  sec() { return this.p.received ? Math.max(0, Math.round((this.now - this.p.received) / 1000)) : null },\n  tiles() {\n   const t = this.t, c = this.p.ctl || {}, st = this.p.status\n   const tile = (k, s, v, icon, d) => ({ k, cls: 's-' + s, v, icon, d })\n   let lamp\n   const fb = c.lamp_feedback, rq = c.lamp_command\n   if (!fb) lamp = tile('燈具實際狀態', 'unknown', '未知', 'mdi-help-circle-outline', '尚未收到燈旁回饋')\n   else if ((rq === 'ON' || rq === 'OFF') && (fb === 'ON' || fb === 'OFF') && rq !== fb)\n    lamp = tile('燈具實際狀態', 'error', fb === 'ON' ? '亮（與要求不符）' : '滅（與要求不符）', 'mdi-alert-octagon', '控制端要求' + (rq === 'ON' ? '亮' : '滅') + '，請檢查燈具與繼電器')\n   else if (fb === 'ON') lamp = tile('燈具實際狀態', 'ok', '亮', 'mdi-lightbulb-on', '依燈旁光學回饋確認')\n   else if (fb === 'OFF') lamp = tile('燈具實際狀態', 'idle', '滅', 'mdi-lightbulb-off-outline', '依燈旁光學回饋確認')\n   else if (fb === 'PENDING') lamp = tile('燈具實際狀態', 'pending', '確認中', 'mdi-timer-sand', '等待燈旁回饋穩定')\n   else lamp = tile('燈具實際狀態', 'unknown', '未知', 'mdi-help-circle-outline', '燈旁回饋無法判定')\n   const S = { NORMAL: ['ok', '自動・正常', 'mdi-check-circle', '依日落與環境光判斷'], MANUAL: ['ok', '手動', 'mdi-hand-back-right', '手動租期內，到期回自動'],\n    HOLD: ['warn', '維持現狀', 'mdi-pause-circle', '環境光可疑，暫不切換'], S0: ['warn', '時間備援 S0', 'mdi-clock-outline', '環境光失效，依官方夜窗'],\n    BLOCKED: ['error', '保護鎖定', 'mdi-lock-alert', '硬體禁止或保護鎖，燈具保持關閉'] }\n   const s = t && S[t.control_strategy]\n   const strat = s ? tile('控制策略', s[0], s[1], s[2], s[3]) : tile('控制策略', 'unknown', '未知', 'mdi-help-circle-outline', '尚無遙測資料')\n   let link\n   if (st && st.online === false) link = tile('裝置連線', 'error', '離線', 'mdi-lan-disconnect', '裝置回報離線')\n   else if (this.sec === null) link = tile('裝置連線', 'unknown', '尚無資料', 'mdi-help-circle-outline', '尚未收到任何訊息')\n   else if (this.sec > 60) link = tile('裝置連線', 'warn', '可能失聯', 'mdi-lan-pending', this.sec + ' 秒沒有新資料')\n   else link = tile('裝置連線', 'ok', '上線', 'mdi-lan-connect', '最後更新 ' + this.sec + ' 秒前')\n   let data\n   if (!t) data = tile('資料有效性', 'unknown', '未知', 'mdi-help-circle-outline', '尚無遙測資料')\n   else {\n    const bad = []\n    if (!t.time_valid) bad.push(['error', '時間無效'])\n    if (!t.schedule_valid) bad.push(['warn', '排程無效'])\n    const amb = { SUSPECT: 'warn', STALE: 'warn', RECOVERING: 'warn', INVALID: 'error', MISSING: 'error' }[t.ambient_health]\n    if (amb) bad.push([amb, '環境光' + ({ SUSPECT: '可疑', STALE: '過期', RECOVERING: '恢復中', INVALID: '無效', MISSING: '缺失' }[t.ambient_health])])\n    if (!bad.length) data = tile('資料有效性', 'ok', '全部有效', 'mdi-check-circle', '時間、排程、環境光皆有效')\n    else { const worst = bad.some(b => b[0] === 'error') ? 'error' : 'warn'\n     data = tile('資料有效性', worst, bad.length + ' 項異常', worst === 'error' ? 'mdi-alert-octagon' : 'mdi-alert', bad.map(b => b[1]).join('、')) }\n   }\n   return [lamp, strat, link, data]\n  }\n }\n}\n</script>\n<style>\n.gx .bar { display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; }\n.gx .tile { border-radius:12px; padding:12px 14px; }\n.gx .tile .k { font-size:13px; font-weight:500; opacity:.85; }\n.gx .tile .v { font-size:20px; font-weight:700; display:flex; align-items:center; gap:6px; margin:2px 0; }\n.gx .tile .d { font-size:12px; opacity:.9; }\n@media (max-width: 900px) { .gx .bar { grid-template-columns: 1fr 1fr; } }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 40,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000021",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000004",
+    "page": "",
+    "ui": "",
+    "name": "環境感測卡",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"grid\">\n   <div v-for=\"r in rows\" :key=\"r.k\" class=\"cell\">\n    <div class=\"head\"><span class=\"k\">{{ r.k }}</span>\n     <span class=\"chip\" :class=\"r.h.cls\"><v-icon :icon=\"r.h.icon\" size=\"14\"/>{{ r.h.text }}</span></div>\n    <div class=\"v num\" :class=\"{ unknown: r.v === null }\">{{ r.v === null ? (r.empty || '未知') : r.v }}<span class=\"u\" v-if=\"r.v !== null && r.u\">{{ r.u }}</span></div>\n    <div class=\"muted\">{{ r.note }}</div>\n   </div>\n  </div>\n  <div class=\"muted foot\">{{ footer }}</div>\n </div>\n</template>\n<script>\nexport default {\n methods: {\n  health(h) {\n   const H = { VALID: ['ok', '有效', 'mdi-check-circle'], SUSPECT: ['warn', '可疑', 'mdi-alert'], STALE: ['warn', '過期', 'mdi-clock-alert-outline'],\n    RECOVERING: ['pending', '恢復中', 'mdi-timer-sand'], INVALID: ['error', '無效', 'mdi-alert-octagon'], MISSING: ['unknown', '缺失', 'mdi-help-circle-outline'] }\n   return H[h] ? { cls: 's-' + H[h][0], text: H[h][1], icon: H[h][2] } : { cls: 's-unknown', text: '未知', icon: 'mdi-help-circle-outline' }\n  }\n },\n computed: {\n  p() { return (this.msg && this.msg.payload) || {} },\n  t() { return this.p.telemetry || {} },\n  rows() {\n   const health = h => this.health(h)\n   const t = this.t, ch = t.channel_health || {}, age = t.channel_age_ms || {}\n   const has = x => x !== null && x !== undefined\n   const ago = ms => has(ms) ? '取樣距送出 ' + (ms < 1000 ? ms + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒') : '無取樣時間'\n   const none = { cls: 's-unknown', text: '未知', icon: 'mdi-help-circle-outline' }\n   if (!t.kind) return ['環境光', '估算照度', '溫度', '空氣濕度', '土壤', '燈旁光感'].map(k => ({ k, v: null, h: none, note: '尚無資料' }))\n   const lux = t.lux_estimate_valid && has(t.ambient_lux_estimated)\n   return [\n    { k: '環境光', v: has(t.ambient_raw) ? t.ambient_raw : null, u: ' ADC', h: health(t.ambient_health), note: ago(age.ambient) },\n    { k: '估算照度', v: lux ? t.ambient_lux_estimated : null, u: ' lx',\n      h: lux ? { cls: 's-ok', text: '模型 ' + t.lux_model_version, icon: 'mdi-check-circle' } : { cls: 's-unknown', text: '未校正', icon: 'mdi-help-circle-outline' },\n      empty: '不提供', note: lux ? '估算值，非照度計實測' : '尚無驗證模型，只用 ADC 判斷' },\n    { k: '溫度', v: has(t.temperature_c) ? t.temperature_c : null, u: ' °C', h: health(ch.dht), note: ago(age.dht) },\n    { k: '空氣濕度', v: has(t.humidity_pct) ? t.humidity_pct : null, u: ' %', h: health(ch.dht), note: ago(age.dht) },\n    { k: '土壤', v: has(t.soil_raw) ? t.soil_raw : null, u: ' ADC', h: health(ch.soil), note: ago(age.soil) },\n    { k: '燈旁光感', v: has(t.lamp_sensor_raw) ? t.lamp_sensor_raw : null, u: ' ADC', h: health(ch.lamp), note: '用於確認燈是否真的亮' }\n   ]\n  },\n  footer() {\n   if (!this.p.received) return '尚未收到資料'\n   const t = this.t\n   return '收到時間 ' + new Date(this.p.received).toLocaleTimeString('zh-TW', { hour12: false }) +\n     '・時間來源 ' + (t.time_valid ? t.time_source : '無效') + '・序號 ' + t.seq\n  }\n }\n}\n</script>\n<style>\n.gx .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap:10px; }\n.gx .cell { background:var(--gx-tile); border-radius:12px; padding:10px 12px; min-width:0; }\n.gx .head { display:flex; justify-content:space-between; align-items:center; gap:6px; }\n.gx .k { font-size:13px; font-weight:500; color:var(--gx-text-2); white-space:nowrap; }\n.gx .v { font-size:24px; font-weight:700; margin:2px 0; }\n.gx .v .u { font-size:14px; font-weight:500; color:var(--gx-text-2); }\n.gx .v.unknown { color:var(--gx-unknown); font-weight:500; font-size:20px; }\n.gx .foot { margin-top:10px; }\n@media (max-width: 420px) { .gx .grid { grid-template-columns: 1fr 1fr; } }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 80,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000022",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000005",
+    "page": "",
+    "ui": "",
+    "name": "燈具控制卡",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"now\">\n   <div><span class=\"muted\">模式</span><b>{{ { AUTO: '自動', MANUAL: '手動' }[c.mode] || '未知' }}</b></div>\n   <div><span class=\"muted\">控制端要求</span><b>{{ lamp(c.lamp_command) }}</b></div>\n   <div><span class=\"muted\">燈旁回饋（實際）</span><b>{{ lamp(c.lamp_feedback) }}</b></div>\n  </div>\n  <div class=\"steps\" v-if=\"cmd\" aria-live=\"polite\">\n   <div class=\"title\">最近命令：{{ opText[cmd.operation] }} <span class=\"muted\">{{ cmd.command_id }}</span></div>\n   <div v-for=\"(s, i) in steps\" :key=\"i\" class=\"step\" :class=\"{ final: i === 3 }\">\n    <span class=\"chip\" :class=\"s.cls\"><v-icon :icon=\"s.icon\" size=\"14\"/>{{ s.state }}</span>\n    <span class=\"label\">{{ i + 1 }}. {{ s.k }}</span><span class=\"muted\">{{ s.d }}</span>\n   </div>\n   <div class=\"hint\" v-if=\"hint\">{{ hint }}</div>\n  </div>\n  <div class=\"muted empty\" v-else>尚未送出命令。按鈕只送出請求，燈是否亮以裝置回應與燈旁回饋為準。</div>\n  <div class=\"btns\">\n   <v-btn v-for=\"b in buttons\" :key=\"b.op\" :disabled=\"busy\" @click=\"send({ payload: b.op })\"\n     :prepend-icon=\"b.icon\" variant=\"flat\" class=\"b\" :aria-label=\"b.label\">{{ b.label }}</v-btn>\n  </div>\n  <div class=\"muted\" v-if=\"busy\" style=\"margin-top:6px\">命令處理中，完成或逾時後才能再送出。</div>\n  <div class=\"muted\" v-else style=\"margin-top:6px\">手動開／關燈會進入手動租期 10 分鐘，到期自動回到自動模式。</div>\n </div>\n</template>\n<script>\nexport default {\n data() { return { opText: { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' },\n  buttons: [ { op: 'ON', label: '手動開燈', icon: 'mdi-lightbulb-on-outline' }, { op: 'OFF', label: '手動關燈', icon: 'mdi-lightbulb-off-outline' }, { op: 'AUTO', label: '返回自動', icon: 'mdi-autorenew' } ] } },\n computed: {\n  c() { return ((this.msg && this.msg.payload) || {}).ctl || {} },\n  cmd() { return this.c.cmd },\n  busy() { return !!this.cmd && (this.cmd.stage === 'SENT' || this.cmd.stage === 'ACCEPTED') },\n  steps() {\n   const m = this.cmd, st = m.stage\n   const S = (cls, state, icon) => ({ cls: 's-' + cls, state, icon })\n   const tm = x => x ? new Date(x).toLocaleTimeString('zh-TW', { hour12: false }) : ''\n   const s1 = st === 'NO_DEVICE' ? { ...S('error', '未送出', 'mdi-alert-octagon'), d: '裝置未上線' } : { ...S('ok', '已送出', 'mdi-check-circle'), d: tm(m.sent) }\n   const ack = { SENT: S('pending', '等待中', 'mdi-timer-sand'), ACCEPTED: S('pending', '已受理', 'mdi-timer-sand'), APPLIED: S('ok', '已執行', 'mdi-check-circle'),\n    REJECTED: S('error', '被拒絕', 'mdi-alert-octagon'), FAILED: S('error', '執行失敗', 'mdi-alert-octagon'), TIMEOUT: S('error', '逾時', 'mdi-clock-alert-outline'), NO_DEVICE: S('unknown', '未開始', 'mdi-minus-circle-outline') }[st]\n   const s2 = { ...ack, d: m.reason ? '原因：' + m.reason : (st === 'TIMEOUT' ? '30 秒沒有回應' : '') }\n   let s3\n   if (st !== 'APPLIED') s3 = { ...S('unknown', '未開始', 'mdi-minus-circle-outline'), d: '裝置執行後才確認' }\n   else {\n    const fb = this.c.lamp_feedback, want = { ON: 'ON', OFF: 'OFF' }[m.operation]\n    if (fb === 'PENDING') s3 = { ...S('pending', '確認中', 'mdi-timer-sand'), d: '' }\n    else if (fb !== 'ON' && fb !== 'OFF') s3 = { ...S('unknown', '無法判定', 'mdi-help-circle-outline'), d: '燈旁回饋未知' }\n    else if (want && fb !== want) s3 = { ...S('error', '不符', 'mdi-alert-octagon'), d: '實際' + this.lamp(fb) + '，要求' + this.lamp(want) }\n    else s3 = { ...S('ok', '已確認', 'mdi-check-circle'), d: '實際' + this.lamp(fb) }\n   }\n   let s4\n   if (['TIMEOUT', 'REJECTED', 'FAILED', 'NO_DEVICE'].includes(st) || s3.cls === 's-error') s4 = { ...S('error', '失敗', 'mdi-close-circle'), d: '不可視為成功' }\n   else if (s3.cls === 's-ok') s4 = { ...S('ok', '成功', 'mdi-check-decagram'), d: 'ACK 與燈旁回饋都一致' }\n   else if (st === 'APPLIED') s4 = { ...S('pending', '待確認', 'mdi-timer-sand'), d: '等燈旁回饋' }\n   else s4 = { ...S('pending', '進行中', 'mdi-timer-sand'), d: '' }\n   return [ { k: '要求送出', ...s1 }, { k: '裝置回應（ACK）', ...s2 }, { k: '燈旁回饋確認', ...s3 }, { k: '結果判定', ...s4 } ]\n  },\n  hint() {\n   const st = this.cmd.stage\n   if (st === 'TIMEOUT') return '裝置 30 秒內沒有回應。請確認裝置連線後再試；系統不會自動反向操作。'\n   if (st === 'REJECTED') return '裝置拒絕了這個命令，燈具狀態沒有改變。'\n   if (st === 'FAILED') return '裝置嘗試執行但失敗，請查看歷史紀錄的異常事件。'\n   if (st === 'NO_DEVICE') return '目前沒有上線的裝置，命令沒有送出。'\n   return ''\n  }\n },\n methods: { lamp(x) { return { ON: '亮', OFF: '滅', UNKNOWN: '未知', PENDING: '確認中' }[x] || '未知' } }\n}\n</script>\n<style>\n.gx .now { display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; }\n.gx .now > div { background:var(--gx-tile); border-radius:12px; padding:10px 12px; display:flex; flex-direction:column; }\n.gx .now b { font-size:20px; }\n.gx .steps { margin-top:12px; border:1px solid var(--gx-line); border-radius:12px; padding:10px 12px; }\n.gx .title { font-size:14px; font-weight:600; margin-bottom:6px; }\n.gx .step { display:flex; align-items:center; gap:8px; padding:4px 0; flex-wrap:wrap; }\n.gx .step.final { border-top:1px dashed var(--gx-line); margin-top:4px; padding-top:8px; }\n.gx .step .chip { min-width:76px; justify-content:center; }\n.gx .label { font-size:14px; font-weight:500; }\n.gx .hint { margin-top:6px; font-size:13px; color:var(--gx-error); }\n.gx .empty { margin-top:12px; }\n.gx .btns { display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; margin-top:14px; }\n.gx .btns .b { min-height:44px; }\n@media (max-width: 600px) { .gx .btns { grid-template-columns: 1fr; } }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 120,
+    "wires": [
+      [
+        "c200000000000040"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000025",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000007",
+    "page": "",
+    "ui": "",
+    "name": "最近紀錄卡",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div v-if=\"!list.length\" class=\"empty-state\"><v-icon icon=\"mdi-history\" size=\"28\"/><b>尚無紀錄</b>平台啟動後的命令、狀態變化與異常會列在這裡。</div>\n  <div v-for=\"(e, i) in list\" :key=\"i\" class=\"row\">\n   <span class=\"chip\" :class=\"'s-' + e.cls\"><v-icon :icon=\"icon(e.cls)\" size=\"14\"/>{{ label(e.cls) }}</span>\n   <div class=\"main\"><b>{{ e.text }}</b><span class=\"muted\">{{ catText(e.cat) }}</span></div>\n   <span class=\"muted num\">{{ tm(e.t) }}</span>\n  </div>\n  <div class=\"muted\" style=\"margin-top:8px\">只列最近 5 筆，完整紀錄請到左側「歷史紀錄」。</div>\n </div>\n</template>\n<script>\nexport default {\n data() { return { limit: 5, cat: 'all', cats: [ ['all', '全部'], ['control', '控制'], ['device', '裝置'], ['data', '資料'], ['system', '系統'] ] } },\n computed: {\n  p() { return (this.msg && this.msg.payload) || {} },\n  all() { return this.p.log || [] },\n  list() { const l = this.cat === 'all' ? this.all : this.all.filter(e => e.cat === this.cat); return this.limit ? l.slice(0, this.limit) : l }\n },\n methods: {\n  tm(x) { return new Date(x).toLocaleTimeString('zh-TW', { hour12: false }) },\n  catText(c) { return { control: '控制', device: '裝置', data: '資料', system: '系統' }[c] || c },\n  icon(cls) { return { ok: 'mdi-check-circle', pending: 'mdi-timer-sand', warn: 'mdi-alert', error: 'mdi-alert-octagon', unknown: 'mdi-help-circle-outline', idle: 'mdi-circle-small' }[cls] || 'mdi-circle-small' },\n  label(cls) { return { ok: '正常', pending: '進行中', warn: '注意', error: '錯誤', unknown: '未知', idle: '紀錄' }[cls] || '紀錄' }\n }\n}\n</script>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 160,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000070",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000060",
+    "page": "",
+    "ui": "",
+    "name": "即時感測（監控頁）",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"grid\">\n   <div v-for=\"r in rows\" :key=\"r.k\" class=\"cell\">\n    <div class=\"head\"><span class=\"k\">{{ r.k }}</span>\n     <span class=\"chip\" :class=\"r.h.cls\"><v-icon :icon=\"r.h.icon\" size=\"14\"/>{{ r.h.text }}</span></div>\n    <div class=\"v num\" :class=\"{ unknown: r.v === null }\">{{ r.v === null ? (r.empty || '未知') : r.v }}<span class=\"u\" v-if=\"r.v !== null && r.u\">{{ r.u }}</span></div>\n    <div class=\"muted\">{{ r.note }}</div>\n   </div>\n  </div>\n  <div class=\"muted foot\">{{ footer }}</div>\n </div>\n</template>\n<script>\nexport default {\n methods: {\n  health(h) {\n   const H = { VALID: ['ok', '有效', 'mdi-check-circle'], SUSPECT: ['warn', '可疑', 'mdi-alert'], STALE: ['warn', '過期', 'mdi-clock-alert-outline'],\n    RECOVERING: ['pending', '恢復中', 'mdi-timer-sand'], INVALID: ['error', '無效', 'mdi-alert-octagon'], MISSING: ['unknown', '缺失', 'mdi-help-circle-outline'] }\n   return H[h] ? { cls: 's-' + H[h][0], text: H[h][1], icon: H[h][2] } : { cls: 's-unknown', text: '未知', icon: 'mdi-help-circle-outline' }\n  }\n },\n computed: {\n  p() { return (this.msg && this.msg.payload) || {} },\n  t() { return this.p.telemetry || {} },\n  rows() {\n   const health = h => this.health(h)\n   const t = this.t, ch = t.channel_health || {}, age = t.channel_age_ms || {}\n   const has = x => x !== null && x !== undefined\n   const ago = ms => has(ms) ? '取樣距送出 ' + (ms < 1000 ? ms + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒') : '無取樣時間'\n   const none = { cls: 's-unknown', text: '未知', icon: 'mdi-help-circle-outline' }\n   if (!t.kind) return ['環境光', '估算照度', '溫度', '空氣濕度', '土壤', '燈旁光感'].map(k => ({ k, v: null, h: none, note: '尚無資料' }))\n   const lux = t.lux_estimate_valid && has(t.ambient_lux_estimated)\n   return [\n    { k: '環境光', v: has(t.ambient_raw) ? t.ambient_raw : null, u: ' ADC', h: health(t.ambient_health), note: ago(age.ambient) },\n    { k: '估算照度', v: lux ? t.ambient_lux_estimated : null, u: ' lx',\n      h: lux ? { cls: 's-ok', text: '模型 ' + t.lux_model_version, icon: 'mdi-check-circle' } : { cls: 's-unknown', text: '未校正', icon: 'mdi-help-circle-outline' },\n      empty: '不提供', note: lux ? '估算值，非照度計實測' : '尚無驗證模型，只用 ADC 判斷' },\n    { k: '溫度', v: has(t.temperature_c) ? t.temperature_c : null, u: ' °C', h: health(ch.dht), note: ago(age.dht) },\n    { k: '空氣濕度', v: has(t.humidity_pct) ? t.humidity_pct : null, u: ' %', h: health(ch.dht), note: ago(age.dht) },\n    { k: '土壤', v: has(t.soil_raw) ? t.soil_raw : null, u: ' ADC', h: health(ch.soil), note: ago(age.soil) },\n    { k: '燈旁光感', v: has(t.lamp_sensor_raw) ? t.lamp_sensor_raw : null, u: ' ADC', h: health(ch.lamp), note: '用於確認燈是否真的亮' }\n   ]\n  },\n  footer() {\n   if (!this.p.received) return '尚未收到資料'\n   const t = this.t\n   return '收到時間 ' + new Date(this.p.received).toLocaleTimeString('zh-TW', { hour12: false }) +\n     '・時間來源 ' + (t.time_valid ? t.time_source : '無效') + '・序號 ' + t.seq\n  }\n }\n}\n</script>\n<style>\n.gx .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap:10px; }\n.gx .cell { background:var(--gx-tile); border-radius:12px; padding:10px 12px; min-width:0; }\n.gx .head { display:flex; justify-content:space-between; align-items:center; gap:6px; }\n.gx .k { font-size:13px; font-weight:500; color:var(--gx-text-2); white-space:nowrap; }\n.gx .v { font-size:24px; font-weight:700; margin:2px 0; }\n.gx .v .u { font-size:14px; font-weight:500; color:var(--gx-text-2); }\n.gx .v.unknown { color:var(--gx-unknown); font-weight:500; font-size:20px; }\n.gx .foot { margin-top:10px; }\n@media (max-width: 420px) { .gx .grid { grid-template-columns: 1fr 1fr; } }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 200,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000071",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000061",
+    "page": "",
+    "ui": "",
+    "name": "來源健康",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"muted\" style=\"margin-bottom:4px\">逐來源列出，不用一顆綠燈代表整體正常。</div>\n  <div v-for=\"r in rows\" :key=\"r.k\" class=\"row\">\n   <span class=\"ico\"><v-icon :icon=\"r.icon\" size=\"20\"/></span>\n   <div class=\"main\"><b>{{ r.k }}</b><span class=\"muted\">{{ r.d }}</span></div>\n   <span class=\"chip\" :class=\"r.cls\"><v-icon :icon=\"r.si\" size=\"14\"/>{{ r.s }}</span>\n  </div>\n </div>\n</template>\n<script>\nexport default {\n computed: {\n  t() { return ((this.msg && this.msg.payload) || {}).telemetry || null },\n  rows() {\n   const t = this.t || {}, ch = t.channel_health || {}, age = t.channel_age_ms || {}\n   const H = { VALID: ['ok', '有效', 'mdi-check-circle'], SUSPECT: ['warn', '可疑', 'mdi-alert'], STALE: ['warn', '過期', 'mdi-clock-alert-outline'],\n    RECOVERING: ['pending', '恢復中', 'mdi-timer-sand'], INVALID: ['error', '無效', 'mdi-alert-octagon'], MISSING: ['unknown', '缺失', 'mdi-help-circle-outline'] }\n   const h = x => H[x] ? { cls: 's-' + H[x][0], s: H[x][1], si: H[x][2] } : { cls: 's-unknown', s: '未知', si: 'mdi-help-circle-outline' }\n   const b = (ok, yes, no, lvl) => ok === undefined ? { cls: 's-unknown', s: '未知', si: 'mdi-help-circle-outline' } :\n     ok ? { cls: 's-ok', s: yes, si: 'mdi-check-circle' } : { cls: 's-' + (lvl || 'warn'), s: no, si: 'mdi-alert' }\n   const a = ms => (ms === null || ms === undefined) ? '無取樣時間' : '取樣距送出 ' + (ms < 1000 ? ms + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒')\n   if (!this.t) return [{ k: '尚無遙測資料', d: '收到裝置的 telemetry 後才會顯示各來源狀態', icon: 'mdi-help-circle-outline', cls: 's-unknown', s: '未知', si: 'mdi-help-circle-outline' }]\n   return [\n    { k: '環境光感測（LDR-A）', d: a(age.ambient), icon: 'mdi-white-balance-sunny', ...h(t.ambient_health) },\n    { k: '燈旁光感（LDR-B）', d: '獨立確認燈是否真的亮・' + a(age.lamp), icon: 'mdi-lightbulb-outline', ...h(ch.lamp) },\n    { k: '溫濕度（DHT）', d: a(age.dht), icon: 'mdi-thermometer', ...h(ch.dht) },\n    { k: '土壤濕度', d: a(age.soil), icon: 'mdi-water-outline', ...h(ch.soil) },\n    { k: '裝置時鐘', d: '來源 ' + (t.time_source || '未知'), icon: 'mdi-clock-outline', ...b(t.time_valid, '有效', '無效', 'error') },\n    { k: '日落排程', d: '版本 ' + (t.schedule_version ?? '未知'), icon: 'mdi-weather-sunset', ...b(t.schedule_valid, '有效', '無效') },\n    { k: '照度估算模型', d: t.lux_estimate_valid ? '模型 ' + t.lux_model_version : '尚無驗證模型，只用 ADC 判斷', icon: 'mdi-chart-bell-curve', ...(t.lux_estimate_valid ? { cls: 's-ok', s: '可用', si: 'mdi-check-circle' } : { cls: 's-unknown', s: '不提供', si: 'mdi-minus-circle-outline' }) }\n   ]\n  }\n }\n}\n</script>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 240,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000072",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000062",
+    "page": "",
+    "ui": "",
+    "name": "燈具控制（控制頁）",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"now\">\n   <div><span class=\"muted\">模式</span><b>{{ { AUTO: '自動', MANUAL: '手動' }[c.mode] || '未知' }}</b></div>\n   <div><span class=\"muted\">控制端要求</span><b>{{ lamp(c.lamp_command) }}</b></div>\n   <div><span class=\"muted\">燈旁回饋（實際）</span><b>{{ lamp(c.lamp_feedback) }}</b></div>\n  </div>\n  <div class=\"steps\" v-if=\"cmd\" aria-live=\"polite\">\n   <div class=\"title\">最近命令：{{ opText[cmd.operation] }} <span class=\"muted\">{{ cmd.command_id }}</span></div>\n   <div v-for=\"(s, i) in steps\" :key=\"i\" class=\"step\" :class=\"{ final: i === 3 }\">\n    <span class=\"chip\" :class=\"s.cls\"><v-icon :icon=\"s.icon\" size=\"14\"/>{{ s.state }}</span>\n    <span class=\"label\">{{ i + 1 }}. {{ s.k }}</span><span class=\"muted\">{{ s.d }}</span>\n   </div>\n   <div class=\"hint\" v-if=\"hint\">{{ hint }}</div>\n  </div>\n  <div class=\"muted empty\" v-else>尚未送出命令。按鈕只送出請求，燈是否亮以裝置回應與燈旁回饋為準。</div>\n  <div class=\"btns\">\n   <v-btn v-for=\"b in buttons\" :key=\"b.op\" :disabled=\"busy\" @click=\"send({ payload: b.op })\"\n     :prepend-icon=\"b.icon\" variant=\"flat\" class=\"b\" :aria-label=\"b.label\">{{ b.label }}</v-btn>\n  </div>\n  <div class=\"muted\" v-if=\"busy\" style=\"margin-top:6px\">命令處理中，完成或逾時後才能再送出。</div>\n  <div class=\"muted\" v-else style=\"margin-top:6px\">手動開／關燈會進入手動租期 10 分鐘，到期自動回到自動模式。</div>\n </div>\n</template>\n<script>\nexport default {\n data() { return { opText: { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' },\n  buttons: [ { op: 'ON', label: '手動開燈', icon: 'mdi-lightbulb-on-outline' }, { op: 'OFF', label: '手動關燈', icon: 'mdi-lightbulb-off-outline' }, { op: 'AUTO', label: '返回自動', icon: 'mdi-autorenew' } ] } },\n computed: {\n  c() { return ((this.msg && this.msg.payload) || {}).ctl || {} },\n  cmd() { return this.c.cmd },\n  busy() { return !!this.cmd && (this.cmd.stage === 'SENT' || this.cmd.stage === 'ACCEPTED') },\n  steps() {\n   const m = this.cmd, st = m.stage\n   const S = (cls, state, icon) => ({ cls: 's-' + cls, state, icon })\n   const tm = x => x ? new Date(x).toLocaleTimeString('zh-TW', { hour12: false }) : ''\n   const s1 = st === 'NO_DEVICE' ? { ...S('error', '未送出', 'mdi-alert-octagon'), d: '裝置未上線' } : { ...S('ok', '已送出', 'mdi-check-circle'), d: tm(m.sent) }\n   const ack = { SENT: S('pending', '等待中', 'mdi-timer-sand'), ACCEPTED: S('pending', '已受理', 'mdi-timer-sand'), APPLIED: S('ok', '已執行', 'mdi-check-circle'),\n    REJECTED: S('error', '被拒絕', 'mdi-alert-octagon'), FAILED: S('error', '執行失敗', 'mdi-alert-octagon'), TIMEOUT: S('error', '逾時', 'mdi-clock-alert-outline'), NO_DEVICE: S('unknown', '未開始', 'mdi-minus-circle-outline') }[st]\n   const s2 = { ...ack, d: m.reason ? '原因：' + m.reason : (st === 'TIMEOUT' ? '30 秒沒有回應' : '') }\n   let s3\n   if (st !== 'APPLIED') s3 = { ...S('unknown', '未開始', 'mdi-minus-circle-outline'), d: '裝置執行後才確認' }\n   else {\n    const fb = this.c.lamp_feedback, want = { ON: 'ON', OFF: 'OFF' }[m.operation]\n    if (fb === 'PENDING') s3 = { ...S('pending', '確認中', 'mdi-timer-sand'), d: '' }\n    else if (fb !== 'ON' && fb !== 'OFF') s3 = { ...S('unknown', '無法判定', 'mdi-help-circle-outline'), d: '燈旁回饋未知' }\n    else if (want && fb !== want) s3 = { ...S('error', '不符', 'mdi-alert-octagon'), d: '實際' + this.lamp(fb) + '，要求' + this.lamp(want) }\n    else s3 = { ...S('ok', '已確認', 'mdi-check-circle'), d: '實際' + this.lamp(fb) }\n   }\n   let s4\n   if (['TIMEOUT', 'REJECTED', 'FAILED', 'NO_DEVICE'].includes(st) || s3.cls === 's-error') s4 = { ...S('error', '失敗', 'mdi-close-circle'), d: '不可視為成功' }\n   else if (s3.cls === 's-ok') s4 = { ...S('ok', '成功', 'mdi-check-decagram'), d: 'ACK 與燈旁回饋都一致' }\n   else if (st === 'APPLIED') s4 = { ...S('pending', '待確認', 'mdi-timer-sand'), d: '等燈旁回饋' }\n   else s4 = { ...S('pending', '進行中', 'mdi-timer-sand'), d: '' }\n   return [ { k: '要求送出', ...s1 }, { k: '裝置回應（ACK）', ...s2 }, { k: '燈旁回饋確認', ...s3 }, { k: '結果判定', ...s4 } ]\n  },\n  hint() {\n   const st = this.cmd.stage\n   if (st === 'TIMEOUT') return '裝置 30 秒內沒有回應。請確認裝置連線後再試；系統不會自動反向操作。'\n   if (st === 'REJECTED') return '裝置拒絕了這個命令，燈具狀態沒有改變。'\n   if (st === 'FAILED') return '裝置嘗試執行但失敗，請查看歷史紀錄的異常事件。'\n   if (st === 'NO_DEVICE') return '目前沒有上線的裝置，命令沒有送出。'\n   return ''\n  }\n },\n methods: { lamp(x) { return { ON: '亮', OFF: '滅', UNKNOWN: '未知', PENDING: '確認中' }[x] || '未知' } }\n}\n</script>\n<style>\n.gx .now { display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; }\n.gx .now > div { background:var(--gx-tile); border-radius:12px; padding:10px 12px; display:flex; flex-direction:column; }\n.gx .now b { font-size:20px; }\n.gx .steps { margin-top:12px; border:1px solid var(--gx-line); border-radius:12px; padding:10px 12px; }\n.gx .title { font-size:14px; font-weight:600; margin-bottom:6px; }\n.gx .step { display:flex; align-items:center; gap:8px; padding:4px 0; flex-wrap:wrap; }\n.gx .step.final { border-top:1px dashed var(--gx-line); margin-top:4px; padding-top:8px; }\n.gx .step .chip { min-width:76px; justify-content:center; }\n.gx .label { font-size:14px; font-weight:500; }\n.gx .hint { margin-top:6px; font-size:13px; color:var(--gx-error); }\n.gx .empty { margin-top:12px; }\n.gx .btns { display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; margin-top:14px; }\n.gx .btns .b { min-height:44px; }\n@media (max-width: 600px) { .gx .btns { grid-template-columns: 1fr; } }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 280,
+    "wires": [
+      [
+        "c200000000000040"
+      ]
+    ]
+  },
+  {
+    "id": "c200000000000073",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000063",
+    "page": "",
+    "ui": "",
+    "name": "命令紀錄",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div v-if=\"!cmds.length\" class=\"empty-state\"><v-icon icon=\"mdi-format-list-checks\" size=\"28\"/><b>尚未送出命令</b>按下左側按鈕後，每一筆命令的處理結果會列在這裡。</div>\n  <div v-else class=\"scroll\"><table class=\"t\">\n   <thead><tr><th>時間</th><th>操作</th><th>ACK</th><th>結果</th></tr></thead>\n   <tbody><tr v-for=\"m in cmds\" :key=\"m.command_id\">\n    <td class=\"num\">{{ tm(m.sent) }}</td>\n    <td>{{ op[m.operation] }}<div class=\"muted\">{{ m.command_id }}</div></td>\n    <td>{{ ack[m.stage] || m.stage }}<div class=\"muted\" v-if=\"m.reason\">{{ m.reason }}</div></td>\n    <td><span class=\"chip\" :class=\"'s-' + verdict(m)[0]\">{{ verdict(m)[1] }}</span></td>\n   </tr></tbody></table></div>\n  <div class=\"rules\">\n   <b>判定規則</b>\n   <ul>\n    <li>裝置回 APPLIED，且燈旁回饋與要求一致，才算成功。</li>\n    <li>命令送出不等於燈亮；ACK 和燈旁回饋分開判斷。</li>\n    <li>30 秒沒有回應判為逾時，系統不會自動反向操作。</li>\n    <li>遲到的 ACK 只更新原本那筆命令，不覆蓋目前狀態。</li>\n   </ul>\n  </div>\n </div>\n</template>\n<script>\nexport default {\n data() { return { op: { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' },\n  ack: { SENT: '等待中', ACCEPTED: '已受理', APPLIED: '已執行', REJECTED: '被拒絕', FAILED: '執行失敗', TIMEOUT: '逾時', NO_DEVICE: '未送出' } } },\n computed: { cmds() { return ((this.msg && this.msg.payload) || {}).cmds || [] } },\n methods: {\n  tm(x) { return x ? new Date(x).toLocaleTimeString('zh-TW', { hour12: false }) : '' },\n  verdict(m) {\n   if (['TIMEOUT', 'REJECTED', 'FAILED', 'NO_DEVICE'].includes(m.stage)) return ['error', '失敗']\n   if (m.stage !== 'APPLIED') return ['pending', '進行中']\n   const want = { ON: 'ON', OFF: 'OFF' }[m.operation]\n   if (m.fb !== 'ON' && m.fb !== 'OFF') return ['pending', '待確認']\n   return (!want || m.fb === want) ? ['ok', '成功'] : ['error', '回饋不符']\n  }\n }\n}\n</script>\n<style>\n.gx .rules { margin-top:14px; background:var(--gx-tile); border-radius:12px; padding:10px 14px; font-size:13px; }\n.gx .rules ul { margin:6px 0 0; padding-left:18px; }\n.gx .rules li { margin:2px 0; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 320,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000074",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000064",
+    "page": "",
+    "ui": "",
+    "name": "日照排程卡",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div v-if=\"!s\" class=\"empty-state\"><v-icon icon=\"mdi-weather-sunset\" size=\"32\"/><b>尚未收到日落排程</b>\n   排程由日落計算程式（B）發布到 schedule topic，平台驗證並入庫後會顯示在這裡。<br>\n   <span v-if=\"t\">裝置目前回報：排程版本 {{ t.schedule_version ?? '未知' }}・{{ t.schedule_valid ? '有效' : '無效' }}</span></div>\n  <template v-else>\n   <div class=\"head\">\n    <div class=\"kv\"><span class=\"muted\">排程版本</span><b>v{{ s.schedule_version }}</b></div>\n    <div class=\"kv\"><span class=\"muted\">來源</span><b>{{ src[s.source] || s.source }}</b></div>\n    <div class=\"kv\"><span class=\"muted\">更新時間</span><b class=\"num\">{{ dt(s.updated_at) }}</b></div>\n    <div class=\"kv\"><span class=\"muted\">有效期限</span><b class=\"num\">{{ dt(s.valid_until) }}</b>\n     <span class=\"chip\" :class=\"expired ? 's-error' : 's-ok'\">{{ expired ? '已過期' : '有效期內' }}</span></div>\n   </div>\n   <div class=\"note\" v-if=\"s.data_source === 'simulation'\" style=\"margin:10px 0\"><v-icon icon=\"mdi-flask-outline\" size=\"18\"/><span>這份排程是模擬資料。</span></div>\n   <div class=\"sub\">三日日出日落</div>\n   <div class=\"scroll\"><table class=\"t\">\n    <thead><tr><th>日期</th><th>計算日出</th><th>計算日落</th><th>氣象署日出</th><th>氣象署日落</th><th>日落差（分）</th><th>有效性</th></tr></thead>\n    <tbody><tr v-for=\"d in s.days\" :key=\"d.date\">\n     <td class=\"num\">{{ d.date }}</td><td class=\"num\">{{ hm(d.calc_sunrise) }}</td><td class=\"num\">{{ hm(d.calc_sunset) }}</td>\n     <td class=\"num\">{{ hm(d.cwa_sunrise) }}</td><td class=\"num\">{{ hm(d.cwa_sunset) }}</td><td class=\"num\">{{ d.set_diff_min ?? '—' }}</td>\n     <td><span class=\"chip\" :class=\"d.calc_valid && d.cwa_valid ? 's-ok' : 's-warn'\">{{ d.calc_valid && d.cwa_valid ? '兩者有效' : (d.calc_valid ? '僅計算值' : (d.cwa_valid ? '僅氣象署' : '皆無效')) }}</span></td>\n    </tr></tbody></table></div>\n   <div class=\"sub\">日落校正</div>\n   <div class=\"head\">\n    <div class=\"kv\"><span class=\"muted\">目標日</span><b class=\"num\">{{ cal.target_date }}</b></div>\n    <div class=\"kv\"><span class=\"muted\">訓練天數</span><b>{{ cal.n }} / 3</b></div>\n    <div class=\"kv\"><span class=\"muted\">偏差</span><b>{{ cal.offset_min === null ? '不提供' : cal.offset_min + ' 分' }}</b></div>\n    <div class=\"kv\"><span class=\"muted\">預測天黑</span><b class=\"num\">{{ cal.predicted_dark ? hm(cal.predicted_dark) : '不提供' }}</b></div>\n    <div class=\"kv\"><span class=\"muted\">校正狀態</span><span class=\"chip\" :class=\"cal.valid ? 's-ok' : 's-warn'\">{{ cal.valid ? '有效' : '未達條件' }}</span></div>\n   </div>\n   <div class=\"muted\" style=\"margin-top:10px\">收到時間 {{ tm(p.scheduleAt) }}・設定版本 {{ s.config_version }}</div>\n  </template>\n </div>\n</template>\n<script>\nexport default {\n data() { return { now: Date.now(), src: { SIMULATION: '模擬', 'FIELD+CWA': '田區＋氣象署', FIELD: '田區', CWA: '氣象署' } } },\n mounted() { this.timer = setInterval(() => { this.now = Date.now() }, 30000) },\n unmounted() { clearInterval(this.timer) },\n computed: {\n  p() { return (this.msg && this.msg.payload) || {} },\n  s() { return this.p.schedule || null },\n  t() { return this.p.telemetry || null },\n  cal() { return (this.s && this.s.calibration) || {} },\n  expired() { return this.s && Date.parse(this.s.valid_until) < this.now }\n },\n methods: {\n  hm(x) { return x ? x.slice(11, 16) : '—' },\n  dt(x) { return x ? x.slice(5, 10).replace('-', '/') + ' ' + x.slice(11, 16) : '—' },\n  tm(x) { return x ? new Date(x).toLocaleTimeString('zh-TW', { hour12: false }) : '' }\n }\n}\n</script>\n<style>\n.gx .head { display:flex; flex-wrap:wrap; gap:10px; }\n.gx .kv { background:var(--gx-tile); border-radius:12px; padding:10px 14px; display:flex; flex-direction:column; gap:2px; min-width:140px; }\n.gx .kv b { font-size:17px; }\n.gx .kv .chip { align-self:flex-start; }\n.gx .sub { font-weight:600; margin:16px 0 6px; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 360,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000075",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000065",
+    "page": "",
+    "ui": "",
+    "name": "歷史紀錄卡",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"note info\" style=\"margin-bottom:12px\"><v-icon icon=\"mdi-information-outline\" size=\"18\"/>\n   <span>這裡是平台這次啟動後的即時紀錄（記憶體，最多 50 筆，重啟會清空）。依時間範圍查詢資料庫、匯出 CSV 尚未完成。</span></div>\n  <div class=\"filters\" role=\"group\" aria-label=\"紀錄類型篩選\">\n   <button v-for=\"c in cats\" :key=\"c[0]\" type=\"button\" class=\"f\" :class=\"{ on: cat === c[0] }\" :aria-pressed=\"cat === c[0]\" @click=\"cat = c[0]\">{{ c[1] }}</button>\n  </div>\n  <div v-if=\"!list.length\" class=\"empty-state\"><v-icon icon=\"mdi-history\" size=\"28\"/><b>沒有符合的紀錄</b>換一個類型，或等平台收到新的訊息。</div>\n  <div v-else class=\"scroll\"><table class=\"t\">\n   <thead><tr><th>時間</th><th>類型</th><th>內容</th><th>狀態</th></tr></thead>\n   <tbody><tr v-for=\"(e, i) in list\" :key=\"i\">\n    <td class=\"num\">{{ tm(e.t) }}</td><td>{{ catText(e.cat) }}</td><td>{{ e.text }}</td>\n    <td><span class=\"chip\" :class=\"'s-' + e.cls\"><v-icon :icon=\"icon(e.cls)\" size=\"14\"/>{{ label(e.cls) }}</span></td>\n   </tr></tbody></table></div>\n </div>\n</template>\n<script>\nexport default {\n data() { return { cat: 'all', cats: [ ['all', '全部'], ['control', '控制'], ['device', '裝置'], ['data', '資料'], ['system', '系統'] ] } },\n computed: {\n  p() { return (this.msg && this.msg.payload) || {} },\n  all() { return this.p.log || [] },\n  list() { const l = this.cat === 'all' ? this.all : this.all.filter(e => e.cat === this.cat); return this.limit ? l.slice(0, this.limit) : l }\n },\n methods: {\n  tm(x) { return new Date(x).toLocaleTimeString('zh-TW', { hour12: false }) },\n  catText(c) { return { control: '控制', device: '裝置', data: '資料', system: '系統' }[c] || c },\n  icon(cls) { return { ok: 'mdi-check-circle', pending: 'mdi-timer-sand', warn: 'mdi-alert', error: 'mdi-alert-octagon', unknown: 'mdi-help-circle-outline', idle: 'mdi-circle-small' }[cls] || 'mdi-circle-small' },\n  label(cls) { return { ok: '正常', pending: '進行中', warn: '注意', error: '錯誤', unknown: '未知', idle: '紀錄' }[cls] || '紀錄' }\n }\n}\n</script>\n<style>\n.gx .filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }\n.gx .f { min-height:36px; padding:0 14px; border-radius:18px; border:1px solid var(--gx-line); background:var(--gx-surface); color:var(--gx-text-2); font:inherit; font-size:13px; cursor:pointer; }\n.gx .f.on { background:var(--gx-ok-bg); color:var(--gx-ok); border-color:transparent; font-weight:600; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 400,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000076",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "c200000000000066",
+    "page": "",
+    "ui": "",
+    "name": "設備診斷卡",
+    "order": 1,
+    "width": "0",
+    "height": "0",
+    "head": "",
+    "format": "<template>\n <div class=\"gx\">\n  <div class=\"note\" v-if=\"sim\" style=\"margin-bottom:8px\"><v-icon icon=\"mdi-flask-outline\" size=\"18\"/>\n   <span>裝置是 C 的模擬裝置，這裡的「正常」不代表實體硬體已通過測試。</span></div>\n  <div v-for=\"r in rows\" :key=\"r.k\" class=\"row\">\n   <span class=\"ico\"><v-icon :icon=\"r.icon\" size=\"20\"/></span>\n   <div class=\"main\"><b>{{ r.k }}</b><span class=\"muted\">{{ r.d }}</span></div>\n   <span class=\"chip\" :class=\"'s-' + r.c\"><v-icon :icon=\"ic[r.c]\" size=\"14\"/>{{ r.s }}</span>\n  </div>\n  <div class=\"muted\" style=\"margin-top:8px\">平台啟動於 {{ tm(p.started) }}</div>\n </div>\n</template>\n<script>\nexport default {\n data() { return { now: Date.now(), ic: { ok: 'mdi-check-circle', pending: 'mdi-timer-sand', warn: 'mdi-alert', error: 'mdi-alert-octagon', unknown: 'mdi-help-circle-outline', idle: 'mdi-circle-small' } } },\n mounted() { this.timer = setInterval(() => { this.now = Date.now() }, 1000) },\n unmounted() { clearInterval(this.timer) },\n computed: {\n  p() { return (this.msg && this.msg.payload) || {} },\n  sim() { return !!this.p.telemetry && this.p.telemetry.data_source === 'simulation' },\n  rows() {\n   const p = this.p, n = p.nodes || {}, st = p.status, t = p.telemetry, k = p.counts || {}\n   const node = (x, name) => {\n    if (!x) return { c: 'unknown', s: '未知', d: name + '尚未回報狀態' }\n    const c = { green: 'ok', yellow: 'pending', red: 'error', grey: 'unknown', blue: 'pending' }[x.fill] || 'unknown'\n    let s = x.text || ''\n    if (/disconnected/.test(s)) s = '已中斷'; else if (/connecting/.test(s)) s = '連線中'; else if (/connected/.test(s)) s = '已連線'\n    else if (/running/.test(s)) s = '執行中'; else if (/stopped/.test(s)) s = '已停止'; else if (/error/.test(s)) s = '錯誤'\n    return { c, s: s || '未知', d: name + '・' + (x.inferred ? '依最近寫入推斷，' + this.ago(x.t) : this.ago(x.t) + '更新') }\n   }\n   const mq = node(n.mqtt, 'MQTT 訂閱 guava/sim/esp01/#')\n   const ing = node(n.ingest, '驗證與寫入 SQLite（ingest.py）')\n   let dev\n   if (!st && !t) dev = { c: 'unknown', s: '尚無資料', d: '尚未收到 status 或 telemetry' }\n   else if (st && st.online === false) dev = { c: 'error', s: '離線', d: '裝置回報離線' + (st.error ? '・' + st.error : '') }\n   else dev = { c: 'ok', s: '上線', d: '開機 ' + (st ? st.boot_id : t.boot_id) + (st ? '・運行 ' + Math.round(st.uptime_ms / 60000) + ' 分' : '') + '・最後訊息 ' + this.ago(p.received) }\n   const stored = Object.values(k).reduce((a, b) => a + b, 0)\n   const db = { c: stored ? 'ok' : 'unknown', s: stored ? '寫入中' : '尚無寫入', d: '新寫入 ' + stored + ' 筆・重送略過 ' + (p.dupes || 0) + ' 筆' }\n   const rj = p.rejects || 0\n   const rej = { c: rj ? 'warn' : 'ok', s: rj ? rj + ' 筆' : '無', d: rj ? '最近原因：' + p.lastReject.reason + '（' + this.ago(p.lastReject.t) + '）' : '格式或語意不符的訊息會被拒收並記錄' }\n   const clk = !t ? { c: 'unknown', s: '未知', d: '尚無遙測' } : t.time_valid ? { c: 'ok', s: '有效', d: '來源 ' + t.time_source } : { c: 'error', s: '無效', d: '裝置時間不可信' }\n   return [\n    { k: 'MQTT Broker', icon: 'mdi-access-point-network', ...mq },\n    { k: '入庫程式', icon: 'mdi-database-arrow-down-outline', ...ing },\n    { k: 'ESP32 裝置', icon: 'mdi-chip', ...dev },\n    { k: '資料庫寫入', icon: 'mdi-database-outline', ...db },\n    { k: '拒收訊息', icon: 'mdi-shield-alert-outline', ...rej },\n    { k: '裝置時鐘', icon: 'mdi-clock-outline', ...clk }\n   ]\n  }\n },\n methods: {\n  tm(x) { return x ? new Date(x).toLocaleString('zh-TW', { hour12: false }) : '未知' },\n  ago(x) { if (!x) return '未知'; const s = Math.max(0, Math.round((this.now - x) / 1000)); return s < 60 ? s + ' 秒前' : Math.round(s / 60) + ' 分前' }\n }\n}\n</script>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 600,
+    "y": 440,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000080",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "",
+    "page": "",
+    "ui": "c200000000000001",
+    "name": "全站樣式",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "head": "",
+    "format": "\n:root, html[data-gx=\"light\"] {\n --gx-bg:#F4F5EF; --gx-surface:#FFFFFF; --gx-tile:#F2F3EC; --gx-text:#1E2D27; --gx-text-2:#56635A; --gx-line:#E3E5DC;\n --gx-bar:#FFFFFF; --gx-bar-text:#1E2D27; --gx-nav:#173D32; --gx-nav-text:#D3E2D8; --gx-nav-active:rgba(255,255,255,.13); --gx-nav-accent:#B9D78B;\n --gx-btn:#1F4A3B; --gx-on-btn:#FFFFFF; --gx-shadow:0 6px 22px rgba(24,52,41,.07);\n --gx-ok:#1E6B2A; --gx-ok-bg:#E3F1E4; --gx-pending:#7A5A00; --gx-pending-bg:#FFF2CC; --gx-warn:#9A4A00; --gx-warn-bg:#FDE6CF;\n --gx-error:#A1201A; --gx-error-bg:#FBE0DE; --gx-unknown:#4F5450; --gx-unknown-bg:#E9E9E5; --gx-idle:#3A4236; --gx-idle-bg:#ECEDE6;\n --gx-sim:#6B4E00; --gx-sim-bg:#FFF3CD; color-scheme: light; }\nhtml[data-gx=\"dark\"] {\n --gx-bg:#202124; --gx-surface:#292A2D; --gx-tile:#303134; --gx-text:#E8EAED; --gx-text-2:#9AA0A6; --gx-line:#3C4043;\n --gx-bar:#292A2D; --gx-bar-text:#E8EAED; --gx-nav:#1B1C1E; --gx-nav-text:#BDC1C6; --gx-nav-active:rgba(129,201,149,.14); --gx-nav-accent:#81C995;\n --gx-btn:#81C995; --gx-on-btn:#202124; --gx-shadow:none;\n --gx-ok:#81C995; --gx-ok-bg:rgba(129,201,149,.16); --gx-pending:#FDD663; --gx-pending-bg:rgba(253,214,99,.14);\n --gx-warn:#FCAD70; --gx-warn-bg:rgba(252,173,112,.16); --gx-error:#F28B82; --gx-error-bg:rgba(242,139,130,.16);\n --gx-unknown:#BDC1C6; --gx-unknown-bg:rgba(189,193,198,.12); --gx-idle:#E8EAED; --gx-idle-bg:#3C4043;\n --gx-sim:#FDD663; --gx-sim-bg:rgba(253,214,99,.12); color-scheme: dark; }\n\nhtml .v-application { background: var(--gx-bg) !important; color: var(--gx-text);\n font-family: \"Microsoft JhengHei\",\"Noto Sans TC\",system-ui,sans-serif !important; }\nhtml .v-app-bar { background: var(--gx-bar) !important; color: var(--gx-bar-text) !important; border-bottom:1px solid var(--gx-line); box-shadow:none !important; }\nhtml .v-app-bar .v-toolbar-title, html .v-app-bar .v-btn, html .v-app-bar .v-icon { color: var(--gx-bar-text) !important; }\nhtml .v-navigation-drawer { background: var(--gx-nav) !important; color: var(--gx-nav-text) !important; border:0 !important; }\nhtml .v-navigation-drawer .v-list-item { color: var(--gx-nav-text) !important; border-radius:10px; margin:2px 8px; min-height:44px; }\nhtml .v-navigation-drawer .v-list-item--active { background: var(--gx-nav-active) !important; color:#fff !important; box-shadow: inset 3px 0 0 var(--gx-nav-accent); }\nhtml .v-navigation-drawer .v-list-item--active .v-list-item__overlay { opacity:0 !important; }\nhtml[data-gx=\"dark\"] .v-navigation-drawer .v-list-item--active { color: var(--gx-text) !important; }\nhtml .v-card.bg-group-background { background: var(--gx-surface) !important; color: var(--gx-text) !important;\n border:1px solid var(--gx-line) !important; border-radius:14px !important; box-shadow: var(--gx-shadow) !important; }\nhtml .nrdb-ui-group .v-card-item { padding-bottom:4px; }\nhtml .nrdb-ui-group .v-card-title { font-size:16px !important; font-weight:700 !important; color: var(--gx-text) !important; letter-spacing:0; }\nhtml .gx .btns .b.v-btn { background-color: var(--gx-btn) !important; color: var(--gx-on-btn) !important; border-radius:10px; }\n\n.gx { color: var(--gx-text); font-size:14px; line-height:1.5; }\n.gx .num { font-variant-numeric: tabular-nums; }\n.gx .chip { display:inline-flex; align-items:center; gap:4px; font-size:12px; font-weight:600; padding:2px 8px; border-radius:20px; white-space:nowrap; }\n.gx .s-ok { color:var(--gx-ok); background:var(--gx-ok-bg); } .gx .s-pending { color:var(--gx-pending); background:var(--gx-pending-bg); }\n.gx .s-warn { color:var(--gx-warn); background:var(--gx-warn-bg); } .gx .s-error { color:var(--gx-error); background:var(--gx-error-bg); }\n.gx .s-unknown { color:var(--gx-unknown); background:var(--gx-unknown-bg); } .gx .s-idle { color:var(--gx-idle); background:var(--gx-idle-bg); }\n.gx .s-sim { color:var(--gx-sim); background:var(--gx-sim-bg); }\n.gx .muted { color:var(--gx-text-2); font-size:12px; }\n.gx .note { display:flex; gap:8px; align-items:flex-start; background:var(--gx-sim-bg); color:var(--gx-sim); border-radius:10px; padding:10px 12px; font-size:13px; }\n.gx .note.info { background:var(--gx-tile); color:var(--gx-text-2); }\n.gx .empty-state { text-align:center; padding:28px 12px; color:var(--gx-text-2); }\n.gx .empty-state .v-icon { opacity:.7; margin-bottom:6px; }\n.gx .empty-state b { display:block; color:var(--gx-text); font-size:15px; margin-bottom:4px; }\n.gx .row { display:flex; align-items:center; gap:12px; padding:11px 0; border-bottom:1px solid var(--gx-line); }\n.gx .row:last-child { border-bottom:0; }\n.gx .row .ico { width:38px; height:38px; flex:none; display:grid; place-items:center; border-radius:10px; background:var(--gx-tile); color:var(--gx-text-2); }\n.gx .row .main { flex:1; min-width:0; }\n.gx .row .main b { display:block; font-size:14px; font-weight:600; }\n.gx table.t { width:100%; border-collapse:collapse; font-size:13px; }\n.gx table.t th { text-align:left; color:var(--gx-text-2); font-weight:600; font-size:12px; padding:8px; border-bottom:1px solid var(--gx-line); white-space:nowrap; }\n.gx table.t td { padding:9px 8px; border-bottom:1px solid var(--gx-line); vertical-align:top; }\n.gx table.t tr:last-child td { border-bottom:0; }\n.gx .scroll { overflow-x:auto; }\n.gx-theme-btn { display:inline-flex; align-items:center; gap:6px; min-height:36px; padding:0 12px; margin-right:12px; border-radius:18px;\n border:1px solid var(--gx-line); background: var(--gx-surface); color: var(--gx-text); font: inherit; font-size:13px; cursor:pointer; }\n.gx-theme-btn:focus-visible, .gx button:focus-visible { outline:2px solid var(--gx-ok); outline-offset:2px; }\n@media (prefers-reduced-motion: no-preference) { .gx .chip, .gx .tile, .gx-theme-btn { transition: background-color 150ms, color 150ms; } }\n@media (max-width: 600px) { .gx-theme-btn .txt { display:none; } .gx-theme-btn { padding:0 9px; margin-right:6px; } }\n",
+    "storeOutMessages": true,
+    "passthru": true,
+    "resendOnRefresh": true,
+    "templateScope": "site:style",
+    "className": "",
+    "x": 140,
+    "y": 420,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000081",
+    "type": "ui-template",
+    "z": "c200000000000000",
+    "group": "",
+    "page": "",
+    "ui": "c200000000000001",
+    "name": "主題切換鈕",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "head": "",
+    "format": "<template>\n <Teleport v-if=\"ready\" to=\"#app-bar-actions\">\n  <button type=\"button\" class=\"gx-theme-btn\" @click=\"nextTheme\" :aria-label=\"'切換主題，目前：' + text\" :title=\"'主題：' + text\">\n   <v-icon :icon=\"icon\" size=\"18\"/><span class=\"txt\">{{ text }}</span></button>\n </Teleport>\n</template>\n<script>\nexport default {\n data() { return { ready: false, gxTheme: 'auto' } },\n mounted() {\n  try { this.gxTheme = localStorage.getItem('gx-theme') || 'auto' } catch (e) {}\n  this.mq = window.matchMedia('(prefers-color-scheme: dark)')\n  this.onMq = () => this.applyTheme()\n  this.mq.addEventListener('change', this.onMq)\n  this.onStore = e => { if (e.key === 'gx-theme') { this.gxTheme = e.newValue || 'auto'; this.applyTheme() } }\n  window.addEventListener('storage', this.onStore)\n  this.applyTheme()\n  this.$nextTick(() => { this.ready = !!document.getElementById('app-bar-actions') })\n },\n unmounted() { this.mq.removeEventListener('change', this.onMq); window.removeEventListener('storage', this.onStore) },\n computed: {\n  text() { return { auto: '跟隨系統', light: '淺色', dark: '深色' }[this.gxTheme] },\n  icon() { return { auto: 'mdi-theme-light-dark', light: 'mdi-white-balance-sunny', dark: 'mdi-weather-night' }[this.gxTheme] }\n },\n methods: {\n  applyTheme() {\n   const dark = this.gxTheme === 'dark' || (this.gxTheme === 'auto' && this.mq.matches)\n   document.documentElement.dataset.gx = dark ? 'dark' : 'light'\n  },\n  nextTheme() {\n   let cur = this.gxTheme\n   try { cur = localStorage.getItem('gx-theme') || 'auto' } catch (e) {}\n   this.gxTheme = { auto: 'light', light: 'dark', dark: 'auto' }[cur] || 'auto'\n   try { localStorage.setItem('gx-theme', this.gxTheme) } catch (e) {}\n   this.applyTheme()\n  }\n }\n}\n</script>",
+    "storeOutMessages": true,
+    "passthru": true,
+    "resendOnRefresh": true,
+    "templateScope": "widget:ui",
+    "className": "",
+    "x": 140,
+    "y": 460,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "c200000000000090",
+    "type": "status",
+    "z": "c100000000000000",
+    "name": "入庫節點狀態",
+    "scope": [
+      "c100000000000002",
+      "c100000000000004"
+    ],
+    "x": 380,
+    "y": 220,
+    "wires": [
+      [
+        "c200000000000020"
+      ]
+    ]
+  },
+  {
+    "id": "c300000000000010",
+    "type": "function",
+    "z": "c300000000000000",
+    "name": "命令去重",
+    "func": "// 重疊訂閱會讓同一命令到兩次；同一 command_id 只交給模擬裝置一次\nlet id; try { id = JSON.parse(msg.payload).command_id; } catch (e) { return msg; }\nconst seen = context.get('seen') || [];\nif (seen.includes(id)) return null;\nseen.push(id); if (seen.length > 50) seen.shift(); context.set('seen', seen);\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 200,
+    "wires": [
+      [
+        "c300000000000004"
+      ]
+    ]
   }
 ]
