@@ -12,16 +12,16 @@ def events(d, kind=None):
     return [x for x in d.log if x["kind"]=="event" and (kind is None or x["event_type"]==kind)]
 
 
-def notices(rows):
+def notices(d, rows):
     code = """
 const {register}=require('./node-red/notify/policy.cjs');
-const cfg=require('./config/simulation.json');
+const cfg={...require('./config/simulation.json'),device_boot:process.argv[1]};
 const s={incidents:{},jobs:{}};
 for (const m of JSON.parse(require('node:fs').readFileSync(0,'utf8')))
     register(s,'guava/sim/esp01/'+m.kind,m,cfg,require('node:crypto').randomUUID,0,false);
 console.log(JSON.stringify(Object.values(s.jobs)));
 """
-    return json.loads(subprocess.check_output(["node","-e",code],input=encode(rows),timeout=10))
+    return json.loads(subprocess.check_output(["node","-e",code,d.rx.cfg["device_boot"]],input=encode(rows),timeout=10))
 
 
 class Integration(unittest.TestCase):
@@ -34,21 +34,21 @@ class Integration(unittest.TestCase):
     def test_d05_both_directions(self):
         d = self.fixture()
         d.start()
-        d.tick(1,m.command())
-        d.tick(2,m.command("OFF",8),lit=True)
-        d.tick(3,m.command("AUTO",9),failed=True)
+        d.tick(1,d.command())
+        d.tick(2,d.command("OFF",8),lit=True)
+        d.tick(3,d.command("AUTO",9),failed=True)
         pairs = events(d)
         confirmed = [e for e in pairs if e["phase"]=="CONFIRMED"]
         self.assertEqual([(e["command_id"],e["lamp_command"],e["lamp_feedback"],e["mode"])
                           for e in confirmed],[("c7","ON","ON","MANUAL"),("c8","OFF","OFF","MANUAL")])
         self.assertEqual(d.messages[-1]["lamp_command"],"ON")
         self.assertEqual(pairs[-1]["command_id"],"c9")
-        self.assertEqual(len([j for j in notices(pairs*2) if j["level"]=="INFO"]),2)
+        self.assertEqual(len([j for j in notices(d, pairs*2) if j["level"]=="INFO"]),2)
 
     def test_d05_clock_loss(self):
         d=self.fixture()
         d.start()
-        d.tick(1,m.command())
+        d.tick(1,d.command())
         d.tick(2,sync=p.EPOCH+100,lit=True)
         self.assertEqual(d.state.strategy,"BLOCKED")
         self.assertEqual([e["phase"] for e in events(d,"LAMP_ON")],["REQUESTED"])
@@ -100,14 +100,14 @@ class Integration(unittest.TestCase):
         self.assertTrue(fault["candidate_s1"])
         self.assertEqual(fault["candidate_s1"]["decision"],"ON")
         self.assertEqual(fault["candidate_s2"]["reason"],"B_UNUSABLE")
-        self.assertIn("B_UNUSABLE",notices([fault])[0]["body"])
+        self.assertIn("B_UNUSABLE",notices(d, [fault])[0]["body"])
         self.assertEqual(d.state.strategy,"S0")
 
     def test_d08_ack_in_flight(self):
         d=self.fixture()
         d.start()
-        ack=d.tick(1,m.command(),confirm=False)
-        self.assertEqual(d.tick(2,m.command(),lit=True,confirm=False),ack)
+        ack=d.tick(1,d.command(),confirm=False)
+        self.assertEqual(d.tick(2,d.command(),lit=True,confirm=False),ack)
         self.assertEqual(d.state.calls,2)
         d.tick(300,lit=True)
         self.assertFalse(d.state.on)
@@ -118,12 +118,12 @@ class Integration(unittest.TestCase):
         d.tick(1,failed=True)
         d.tick(2,lit=True,failed=True)
         d.tick(3,lit=True,failed=True,online=False)
-        d.rx=Receiver()
+        d.rx=Receiver(dict(d.session.cfg))
         d.tick(4,lit=True,failed=True)
         rows=events(d,"AMBIENT_FAULT")
         self.assertEqual(len(rows),2)
         self.assertEqual(rows[0]["event_id"],rows[1]["event_id"])
-        self.assertEqual(len(notices(rows)),1)
+        self.assertEqual(len(notices(d, rows)),1)
         for t in (5,6,7):
             d.tick(t,lit=True)
         self.assertEqual(events(d,"AMBIENT_FAULT")[-1]["phase"],"RECOVERED")
@@ -131,7 +131,7 @@ class Integration(unittest.TestCase):
     def test_d09_switch_and_recovery(self):
         d=self.fixture()
         d.start()
-        d.tick(1,m.command("OFF"),failed=True)
+        d.tick(1,d.command("OFF"),failed=True)
         d.tick(301,failed=True)
         d.tick(302,failed=True,lit=True)
         for t in (303,304,305):
@@ -140,7 +140,7 @@ class Integration(unittest.TestCase):
         self.assertEqual([e["control_strategy"] for e in rows],["MANUAL","S0","NORMAL"])
         self.assertEqual([e["revision"] for e in rows],[1,2,3])
         self.assertEqual(len({e["event_id"] for e in rows}),1)
-        jobs=notices(rows*2)
+        jobs=notices(d, rows*2)
         self.assertEqual(len({j["key"] for j in jobs}),3)
         self.assertEqual(len({j["phase"] for j in jobs}),3)
 
@@ -150,11 +150,11 @@ class Integration(unittest.TestCase):
         a["timestamp"]=a["updated_at"]
         noon=p.KEY+43200
         d.tick(0,m.incoming(a),noon)
-        d.tick(1,m.command("OFF",now=noon),failed=True)
+        d.tick(1,d.command("OFF",now=noon),failed=True)
         d.tick(301,failed=True)
         d.tick(302,failed=True)
         self.assertEqual(d.state.calls,1)
-        self.assertEqual(len(notices(events(d,"AMBIENT_FAULT"))),2)
+        self.assertEqual(len(notices(d, events(d,"AMBIENT_FAULT"))),2)
 
     def test_d10_time_reconcile(self):
         d=self.fixture()
@@ -163,11 +163,11 @@ class Integration(unittest.TestCase):
         for t in (2,3,4):
             d.tick(t,lit=True)
         rows=[x for x in d.log if x["kind"] in ("event","status")]
-        job=next(j for j in notices(rows) if j["phase"]=="RECOVERED")
+        job=next(j for j in notices(d, rows) if j["phase"]=="RECOVERED")
         text=json.loads(job["body"])["messages"][0]["text"]
         self.assertIn("其餘未解除項目 無",text)
         self.assertIn("待對帳",text)
-        no_status=next(j for j in notices(events(d)) if j["phase"]=="RECOVERED")
+        no_status=next(j for j in notices(d, events(d)) if j["phase"]=="RECOVERED")
         self.assertIn("待對帳",no_status["body"])
         self.assertNotIn("其餘未解除項目 時間失效",no_status["body"])
         self.assertFalse(any(e["phase"]=="RECOVERED" for e in events(d,"TIME_FAULT")))
@@ -178,7 +178,7 @@ class Integration(unittest.TestCase):
     def test_d08_retry(self):
         d=self.fixture()
         d.start()
-        ack,=d.tick(1,m.command(),confirm=False)
+        ack,=d.tick(1,d.command(),confirm=False)
         d.session.publish_failed(ack["seq"])
         self.assertEqual(d.tick(2,lit=True,confirm=False),[ack])
         self.assertFalse(d.tick(3,lit=True,confirm=False))
@@ -197,8 +197,8 @@ class Integration(unittest.TestCase):
         d.tick(4,failed=True)
         rows=events(d,"AMBIENT_FAULT")
         self.assertEqual([e["control_strategy"] for e in rows],["S0","BLOCKED"])
-        self.assertEqual([j["level"] for j in notices(rows[::-1]+rows)],["CRITICAL"])
-        self.assertEqual([j["level"] for j in notices(rows*2)],["WARNING","CRITICAL"])
+        self.assertEqual([j["level"] for j in notices(d, rows[::-1]+rows)],["CRITICAL"])
+        self.assertEqual([j["level"] for j in notices(d, rows*2)],["WARNING","CRITICAL"])
 
     def test_d10_restart(self):
         subprocess.run(["node","tests/core/pending.cjs"],check=True,timeout=10)

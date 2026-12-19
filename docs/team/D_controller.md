@@ -137,3 +137,13 @@ node node-red/notify/build.cjs
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_p1.py -v
 node --test tests/core/line.test.cjs
 ```
+
+## 第二次審查 V01｜重啟隔離（R7、T13、T16）
+
+以下取代前文桌面模擬使用固定裝置 boot 的說明。v2.1 控制及 MQTT v1.1 欄位不變。
+
+- 每次裝置冷啟動由 Session 產生新的 UUID，套用於遺囑、狀態、事件、遙測與 ACK。斷線重連沿用原 Session、序號與命令紀錄。單調計時、保護鎖、排程快取依原規則處理。
+- 模擬主機使用長駐 SimulationHost。僅本機 start_device() 建立新裝置時交接識別，保留歷史事件。禁止由 MQTT 事件、即時心跳、保留心跳或遺囑自行換代。命令只在首次建立時設定 target_boot_id，重送保持原始封包。舊目標只記 boot 錯誤，不受理、不回成功 ACK，也不增加致動次數。
+- 測試使用 d.command() 產生當次命令。重現第二次審查的舊案例時，先在重啟前保存 d.command() 回傳值，再重送原包。通知測試使用 notices(d, rows)。模擬主機交付當次識別給 build(responses, deviceBoot)，沿用通知帳本，序號與同輪告警合併按開機區分。無參數 build() 只供靜態範例，設定檔 sim-01 不可當作動態裝置的識別。
+- 7cee24f 的三項反例於修正前均失敗。補測舊心跳及斷線重連後，使用上方已編譯的 runner 與相同環境變數，執行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_v01.py -v`。
+- 此驗收限本機 Mock。實板與平台交接仍需 D、C 確認可信開機來源、舊會話撤銷、主機重啟與通知帳本持久化。UUID 用於識別，不能證明裝置身分。正式驗收須以舊命令跨斷電重投、主機留存歷史及新命令光學確認為證據。

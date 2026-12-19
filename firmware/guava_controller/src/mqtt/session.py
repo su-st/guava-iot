@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 from types import SimpleNamespace
+from uuid import uuid4
 
 from jsonschema import ValidationError
 from contracts.v1.validate import SIM, LIMITS, VALIDATOR, Receiver, encode, require, time
@@ -31,10 +32,24 @@ def unique(entries):
     return result
 
 
+class SimulationHost(Receiver):
+    """常駐模擬主機。只有本機啟動裝置時核發新身分，收到封包不會換代。"""
+
+    def __init__(self, cfg=SIM):
+        require(cfg["data_source"] == "simulation", "isolation")
+        super().__init__(dict(cfg, device_boot=None))
+
+    def start_device(self):
+        device = Session(self.cfg)
+        self.cfg["device_boot"] = device.cfg["device_boot"]
+        return device
+
+
 class Session:
     def __init__(self, cfg=SIM, capacity=8192, retry_s=10):
         require(cfg["data_source"] == "simulation", "isolation")
-        self.rx = Receiver(dict(cfg))
+        # 每次冷啟動獨立產生，重連沿用同一 Session。不可用範例或上一輪的 boot_id。
+        self.rx = Receiver(dict(cfg, device_boot="sim-" + uuid4().hex))
         self.cfg = self.rx.cfg
         self.capacity = capacity
         self.seq = 0

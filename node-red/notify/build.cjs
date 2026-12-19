@@ -40,13 +40,15 @@ function dispatch(key,context,node,delays,responses) {
 }
 
 // 沿用既有 ID。C 合併前不改動與 flows.json 相符的第二階段快照。
-function build(responses=[]) {
+// 由可信模擬主機交付當次開機識別。預設值僅供靜態契約範例。
+function build(responses=[],deviceBoot=cfg.device_boot) {
+    if (typeof deviceBoot!=='string' || !deviceBoot) throw Error('INVALID_BOOT');
     const nodes=structuredClone(require('./subflow.json'));
     nodes[0].name='D 智慧通知（僅模擬）';
     nodes[0].info='只接已驗證的 simulation 事件與即時狀態，使用假接收器，無 HTTP 連線。';
     nodes[1].name='分級、去重、追蹤恢復及 LINE 模擬';
     const functions=[register,requestFor,mockLine,attempt,readLedger,dispatch,execute].map(f=>f.toString());
-    const args = [cfg,delays,responses].map(x=>JSON.stringify(x)).join(',');
+    const args = [{...cfg,device_boot:deviceBoot},delays,responses].map(x=>JSON.stringify(x)).join(',');
     nodes[1].func=functions.join('\n')+'\nexecute(msg,context,node,RED,'+args+');\nreturn null;';
     nodes[1].initialize=[requestFor,mockLine,attempt,readLedger,dispatch,resume]
         .map(f=>f.toString()).join('\n')+'\nresume(context,node,'+JSON.stringify(delays)+','+JSON.stringify(responses)+');';

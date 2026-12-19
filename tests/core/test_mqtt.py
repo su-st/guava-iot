@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from contracts.v1.validate import BASE, SIM, Receiver, encode, load
-from firmware.guava_controller.src.mqtt.session import Session, Packet, iso
+from firmware.guava_controller.src.mqtt.session import Session, SimulationHost, Packet, iso
 from test_planner import schedule, KEY, EPOCH, START
 
 
@@ -40,6 +40,8 @@ class MqttTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(dir=".venv", prefix="solar_")
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
+        self.rx = SimulationHost()
+        self.log = []
         self.start_runner()
 
     def start_runner(self):
@@ -50,9 +52,12 @@ class MqttTests(unittest.TestCase):
         self.addCleanup(self.stop, self.runloop)
         self.write(KEY-86400, KEY+86400*5, 3600, 5, 0, -1, SIM["dark_s"], SIM["bright_s"],
                    SIM["max_gap_s"], SIM["max_lease_s"], SIM["recovery_samples"])
-        self.session = Session()
-        self.rx = Receiver()
-        self.log = []
+        self.session = self.rx.start_device()
+
+    def command(self, *args, **changes):
+        # 僅建立新命令時取主機核定的目標。重送一律保留原始封包。
+        changes.setdefault("target_boot_id", self.rx.cfg["device_boot"])
+        return command(*args, **changes)
 
     def stop(self, runner):
         if not runner.stdin.closed:
@@ -94,7 +99,7 @@ class MqttTests(unittest.TestCase):
         self.addCleanup(client.stdin.close)
         s, = wire(client,[incoming(schedule(),retain=True)],[],self.session.will())
         self.tick(0,s,EPOCH)
-        c, = wire(client,[command()],self.batch)
+        c, = wire(client,[self.command()],self.batch)
         ack, = self.tick(1,c,confirm=False)
         self.assertEqual((ack["result"],ack["mode"],ack["lamp_feedback"]),("ACCEPTED","MANUAL","OFF"))
         self.assertEqual([m["kind"] for m in self.messages],["ack","event","status","telemetry"])
@@ -111,10 +116,10 @@ class MqttTests(unittest.TestCase):
 
     def test_duplicate_conflict_expiry(self):
         self.start()
-        ack, = self.tick(1,command())
+        ack, = self.tick(1,self.command())
         self.tick(2,lit=True)  # 在期限內確認，61 秒只測過期重送。晚到另由 D02 測試。
-        self.assertEqual(self.tick(61,command(),lit=True),[ack])
-        conflict, = self.tick(62,command("OFF"),lit=True)
+        self.assertEqual(self.tick(61,self.command(),lit=True),[ack])
+        conflict, = self.tick(62,self.command("OFF"),lit=True)
         self.assertEqual(conflict["reason"],"ID_CONFLICT")
         self.assertEqual(self.state.calls,2)  # 開機 OFF 與一次手動 ON
         self.tick(300,lit=True)
@@ -122,43 +127,43 @@ class MqttTests(unittest.TestCase):
 
     def test_manual_off_auto_and_sequence(self):
         self.start()
-        self.tick(1,command("OFF"))
-        for t, p in enumerate([command("ON",6),command("ON",8)],2):
+        self.tick(1,self.command("OFF"))
+        for t, p in enumerate([self.command("ON",6),self.command("ON",8)],2):
             self.assertEqual(self.tick(t,p)[0]["result"],"REJECTED")
-        self.assertEqual(self.tick(4,command("AUTO",9))[0]["mode"],"AUTO")
-        self.assertEqual(self.tick(5,command("ON",10))[0]["lamp_command"],"ON")
+        self.assertEqual(self.tick(4,self.command("AUTO",9))[0]["mode"],"AUTO")
+        self.assertEqual(self.tick(5,self.command("ON",10))[0]["lamp_command"],"ON")
 
     def test_bad_commands(self):
         self.start()
-        c = command()
-        for t,p in enumerate([Packet("guava/esp01/command",c.raw),command(target_boot_id="old"),
-            command(boot_id="old"),command(site_id="other"), Packet(c.topic,c.raw,0),
+        c = self.command()
+        for t,p in enumerate([Packet("guava/esp01/command",c.raw),self.command(target_boot_id="old"),
+            self.command(boot_id="old"),self.command(site_id="other"), Packet(c.topic,c.raw,0),
             Packet(c.topic,b"x"*1025),Packet(c.topic,b"{"), Packet(c.topic,b'{"x":1,"x":2}')],1):
             self.assertFalse(self.tick(t,p))
             self.assertTrue(self.session.error)
         for t,(p,why) in enumerate([(Packet(c.topic,c.raw,retain=True),"RETAINED"),
-                                    (command(lease_until=iso(EPOCH+901)),"LEASE"),
-                                    (command(n=8,now=EPOCH-60),"STALE"),
-                                    (command(n=9,now=EPOCH+60),"STALE")],10):
+                                    (self.command(lease_until=iso(EPOCH+901)),"LEASE"),
+                                    (self.command(n=8,now=EPOCH-60),"STALE"),
+                                    (self.command(n=9,now=EPOCH+60),"STALE")],10):
             self.assertEqual(self.tick(t,p)[0]["reason"],why)
         self.assertEqual(self.state.calls,1)  # 僅開機 OFF
         self.assertRaises(ValueError,Session,dict(SIM,data_source="measured"))
 
     def test_day_and_no_time(self):
-        self.assertEqual(self.tick(0,command())[0]["reason"],"NO_CLOCK")
+        self.assertEqual(self.tick(0,self.command())[0]["reason"],"NO_CLOCK")
         m = schedule()
         m["timestamp"] = m["updated_at"]
         noon = KEY+43200
         self.tick(1,incoming(m),noon)
-        self.assertEqual(self.tick(2,command(n=8,now=noon))[0]["reason"],"CONTROL_GUARD")
+        self.assertEqual(self.tick(2,self.command(n=8,now=noon))[0]["reason"],"CONTROL_GUARD")
         self.assertEqual(self.state.calls,1)  # 僅開機 OFF
 
     def test_failed_action_replays_last_result(self):
         self.start()
-        self.tick(1,command())
+        self.tick(1,self.command())
         failed, = self.tick(5)
         self.assertEqual(failed["result"],"FAILED")
-        self.assertEqual(self.tick(6,command()),[failed])
+        self.assertEqual(self.tick(6,self.command()),[failed])
         self.assertFalse(self.state.on)
 
     def test_disconnect_resend_recover(self):
@@ -166,7 +171,7 @@ class MqttTests(unittest.TestCase):
         self.tick(1,failed=True,confirm=False)
         unconfirmed = self.batch[:2]
         self.assertEqual(self.state.strategy,"S0")
-        self.tick(2,command("OFF"),online=False,lit=True,failed=True)
+        self.tick(2,self.command("OFF"),online=False,lit=True,failed=True)
         self.assertFalse(self.messages)
         self.assertTrue(self.state.on)
         self.tick(3,lit=True)
@@ -208,9 +213,9 @@ class MqttTests(unittest.TestCase):
         self.assertNotIn("RECOVERED",[m.get("phase") for m in self.log])
 
     def test_rejected_before_sync_never_executes_later(self):
-        rejected, = self.tick(0,command())
+        rejected, = self.tick(0,self.command())
         self.tick(1,incoming(schedule()),EPOCH)
-        self.assertEqual(self.tick(2,command()),[rejected])
+        self.assertEqual(self.tick(2,self.command()),[rejected])
         self.assertEqual(self.state.calls,1)  # 僅開機 OFF
 
     def test_numeric_range_preserves_runner(self):
@@ -220,4 +225,4 @@ class MqttTests(unittest.TestCase):
                 m["threshold"]["valid_max"] = 10**100
             self.tick(t,incoming(m))
             self.assertEqual((self.session.error,self.state.version),("numeric_range",3))
-        self.assertEqual(self.tick(3,command())[0]["result"],"ACCEPTED")
+        self.assertEqual(self.tick(3,self.command())[0]["result"],"ACCEPTED")

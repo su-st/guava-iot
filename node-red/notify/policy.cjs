@@ -7,6 +7,17 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         topic !== 'guava/sim/'+cfg.device_id+'/'+m.kind ||
         m.schema_version !== '1.1' || m.device_id !== cfg.device_id ||
         m.site_id !== cfg.site_id || m.boot_id !== cfg.device_boot) return skip('ISOLATION');
+    // 僅可信設定可換代。保留歷史案件和工作，序號與同輪合併只在本次開機有效。
+    function bindBoot() {
+        if (state.boot === cfg.device_boot) return;
+        state.boot=cfg.device_boot;
+        delete state.status;
+        delete state.lastEventSeq;
+        delete state.lampFailure;
+        for (const item of Object.values(state.incidents)) {
+            if (item.boot !== state.boot && !item.closed) item.unresolved=true;
+        }
+    }
     const cancel = incident => {
         for (const old of Object.values(state.jobs)) {
             if (old.incident === incident && old.outcome === 'PENDING') old.outcome='SUPERSEDED';
@@ -15,10 +26,11 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
     if (m.kind === 'status') {
         // 只以同一開機的新鮮即時快照對帳。缺歷史時間的案件不補造恢復。
         if (retained !== false || m.online !== true || m.time_valid !== true ||
-            !Number.isFinite(Date.parse(m.timestamp)) || !Number.isSafeInteger(m.seq) ||
-            m.seq <= (state.status?.seq ?? -1) || m.seq <= (state.lastEventSeq ?? -1) ||
+            !Number.isFinite(Date.parse(m.timestamp)) || !Number.isSafeInteger(m.seq) || m.seq<0 ||
             !Array.isArray(m.active_event_ids) ||
             !m.active_event_ids.every(id=>typeof id==='string' && id)) return skip('STALE');
+        bindBoot();
+        if (m.seq <= (state.status?.seq ?? -1) || m.seq <= (state.lastEventSeq ?? -1)) return skip('STALE');
         state.status={seq:m.seq,active:m.active_event_ids};
         for (const [key,item] of Object.entries(state.incidents)) {
             if (item.closed || item.seq >= m.seq || (item.start !== null && m.error!=='RECONCILE') ||
@@ -66,6 +78,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         (previous.phase === 'FAILED' && phase === 'DEGRADED'))) return skip('STALE');
     if (type === 'AMBIENT_FAULT' && m.ambient_health === 'SUSPECT' && !recovered)
         return skip('SUSPECT');
+    bindBoot();
     const mode = m.mode+'/'+m.control_strategy;
     state.lastEventSeq=Math.max(state.lastEventSeq ?? -1,m.seq);
     const closed = recovered || (lamp && phase !== 'REQUESTED');

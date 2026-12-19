@@ -28,17 +28,17 @@ class SafetyTests(unittest.TestCase):
 
     def test_d01_manual_cannot_bypass_lock(self):
         d = self.device()
-        d.tick(1, mqtt.command())
+        d.tick(1, d.command())
         d.tick(5)
         self.assertTrue(d.state.faults & 2)
         d.restart()
         d.tick(0, mqtt.incoming(schedule(4)), EPOCH+6)
-        self.assertEqual(d.tick(1, mqtt.command(n=9))[0]["result"], "REJECTED")
+        self.assertEqual(d.tick(1, d.command(n=9))[0]["result"], "REJECTED")
         self.assertFalse(d.state.on)
 
     def test_d01_off_lease_without_network(self):
         d = self.device()
-        d.tick(1, mqtt.command("OFF"), failed=True)
+        d.tick(1, d.command("OFF"), failed=True)
         self.assertTrue(d.state.manual)
         d.restart()
         d.tick(0, online=False, failed=True)
@@ -50,7 +50,7 @@ class SafetyTests(unittest.TestCase):
 
     def test_d01_no_restore_on(self):
         d = self.device()
-        d.tick(1, mqtt.command())
+        d.tick(1, d.command())
         d.restart()
         d.tick(0, sync=EPOCH+3, online=False)
         self.assertEqual((d.state.version, d.state.on, d.state.manual), (3, 0, 0))
@@ -120,7 +120,7 @@ class SafetyTests(unittest.TestCase):
 
     def test_d02_late_first_on(self):
         d = self.device()
-        d.tick(1, mqtt.command())
+        d.tick(1, d.command())
         d.tick(10, lit=True)
         self.assertEqual((d.state.on, d.state.strategy), (0, "BLOCKED"))
         self.assertEqual([x["phase"] for x in d.log if x.get("event_type")=="LAMP_ON"],

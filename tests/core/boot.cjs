@@ -10,6 +10,10 @@ const node={send:m=>sent.push(m.payload)};
 const RED={util:{generateId:()=>require('node:crypto').randomBytes(8).toString('hex')}};
 for (const [boot,events] of boots) {
     const fn=new Function('msg','context','node','RED',build([],boot)[1].func);
+    const seq=boot===boots[0][0]?100:1;
+    const status={...require('../../contracts/v1/examples/valid/status.json'),boot_id:boot,seq};
+    fn({topic:'guava/sim/esp01/status',payload:status,retain:false},context,node,RED);
+    assert.equal(ledger.status.seq,seq);
     const deliver=payload=>fn({topic:'guava/sim/esp01/event',payload},context,node,RED);
     for (const event of events) { deliver(event); deliver(event); }
     deliver({...boots[0][1][1],boot_id:boot===boots[0][0]?boots[1][0]:boots[0][0],event_id:'foreign'});

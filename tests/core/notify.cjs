@@ -6,7 +6,7 @@ const {build}=require('../../node-red/notify/build.cjs');
 const platform=require('../../node-red/platform.json');
 const events=JSON.parse(fs.readFileSync(0,'utf8'));
 const dir=fs.mkdtempSync(path.resolve('.venv/d-notify-'));
-const flows=[...build(['LOST_RESPONSE']),...platform];
+const flows=[...build(['LOST_RESPONSE'],process.argv[2]),...platform];
 assert.equal(new Set(flows.map(n=>n.id)).size,flows.length);
 assert(!flows.some(n=>n.type.includes('http')));
 fs.writeFileSync(path.join(dir,'flows.json'),JSON.stringify(flows));
