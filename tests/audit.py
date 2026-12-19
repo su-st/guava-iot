@@ -10,9 +10,14 @@ with tempfile.TemporaryDirectory() as folder:
     opts = ["--git-dir="+str(Path(folder)/".git"),"--work-tree=."]
     probes = [".venv/a","config/secrets.h","config/platform.env","node-red/flows_cred.json",
               ".env","data/measured/private.csv","data/replay/test.csv","data/simulated/output/a.sqlite",
-              "ai-logs/A/private.md","evidence/B/private.png","private.zip","private.key"]
+              "ai-logs/A/private.md","evidence/B/private.png","private.zip","private.key",
+              "private/notes.txt","docs/signature.jpg","docs/class.pdf","report.xlsx",
+              "config/real.example.json","ai-logs/A/raw/README.md","evidence/B/raw/README.md",
+              "data/simulated/actual.csv","raw.csv","node-red/live.env","client.pfx"]
     assert set(git(*opts,"check-ignore",*probes)) == set(probes)
     files = git(*opts,"ls-files","--others","--exclude-standard")
+    if Path(".git").exists():
+        assert not git("ls-files","-ci","--exclude-standard"), "追蹤檔案符合忽略規則，請逐一檢查"
     for name in ["README.md","AGENTS.md","contracts/v1/messages.schema.json","config/simulation.json",
                  "node-red/flows.json","config/platform.env.example","docs/phase2-report.md"]:
         assert name in files,name
