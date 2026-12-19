@@ -72,9 +72,10 @@ class MqttTests(unittest.TestCase):
     def write(self, *tokens):
         print(*tokens, file=self.runloop.stdin, flush=True)
 
-    def tick(self, t, packet=None, sync=0, online=True, lit=False, failed=False, confirm=True):
+    def tick(self, t, packet=None, sync=0, online=True, lit=False, failed=False, confirm=True,
+             *, ambient=3000):
         self.state, self.batch = self.session.cycle(self.runloop, t, packet, sync=sync,
-                                                    online=online, lit=lit, failed=failed)
+                                                    online=online, lit=lit, failed=failed, ambient=ambient)
         self.messages = []
         for p in self.batch:
             m = json.loads(p.raw)
