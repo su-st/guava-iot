@@ -75,3 +75,23 @@ $env:GUAVA_WSL = "1"
 - 命令依 command_id 比對完整內容，相同重回最後 ACK，衝突拒絕。過期、超租期、舊序號、保留命令及失時不執行。錯路由或身分只記錯。C++ step 回報實際受理狀態，拒絕白天 ON、保護鎖及手動 OFF 衝突。無網路不排隊命令。Mock 僅回報受理，因此使用 ACCEPTED／REJECTED，獨立光學確認以同一 event_id 的 CONFIRMED 或 FAILED 交接，失敗也更新命令 ACK。尚無驅動完成訊號，不發 APPLIED。
 - ACK 與事件共用 8192 bytes 模擬待送上限，以裝置 seq 對應發布完成回呼。斷線後保留未確認項，重連依原序重發，超限記 OUTBOX_GAP。心跳及遙測只送當下值。無可信起訖的未結案轉入 unresolved，心跳顯示 RECONCILE，禁止偽造恢復時間。未測的感測通道明列 MISSING，候選未注入時為 null。
 - 此版 Python 與 Node.js 僅供桌面模擬，命令歷史、未結事件及待送佇列限本次程序。TODO D 於實板整合時以 ESP-MQTT 連接 C 的測試 Broker，實作限量持久化、重連退避、真實開機識別及驅動完成回呼。需驗證 ACL、斷電不重複致動、遺囑、重送與板端記憶體，實機與 LINE 保持停用。
+
+## 第三階段第四批｜LINE 智慧通知模擬
+
+涵蓋 R3、R4、R6、R7 與通知深化的 T03、T05、T08～12、T24、T28 模擬部分。沿用第三批環境及 runner，無須帳號或憑證。下列指令從專案根目錄執行，Windows 原生 runner 將 GUAVA_WSL 改成 0。
+
+```powershell
+node node-red/notify/build.cjs
+$env:PYTHONPATH = "."
+$env:GUAVA_WSL = "1"
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -p test_notify.py -v
+```
+
+**交接給 C**　第一行在 .venv 產生 d-notify.json。這份檔案可由 Git 中的 build.cjs 重建。它沿用子流程 a124000000000003 及函式 a124000000000004，與舊版擇一載入。既有 subflow.json 和 C 的 flows.json 仍為前版配對快照。測試在暫存目錄組合新版與 platform.json，不更新正式整合檔。後續由 C 同步兩份快照並保留節點 ID。
+
+- **輸入**　預期 C 已依 MQTT v1.1 驗證及登記事件。測試由第三批 Receiver 驗證，msg.topic 為 guava/sim/esp01/event，msg.payload 是事件物件，可參照 contracts/v1/examples/valid/event.json。僅接受 simulation.json 指定裝置、場域、boot 及 UNSENT。測試不讀取 Token，不建立 HTTP 連線，唯一收件別名為 mock。
+- **分級**　REQUESTED 暫存，CONFIRMED 需有相符光學結果才發資訊。主要光照故障與 S0 合併說明，離線及官方資料缺失列為警告。動作逾時、保護鎖、時間或排程失效列為需處理。候選只標示預估，未提供時不推造。相同時刻的燈具動作逾時及保護鎖若原因、命令、回饋一致且序號相鄰，或手動命令間隔一筆 ACK，只發一則警報。
+- **去重與恢復**　以裝置、事件 ID、階段和收件別名去重，保留原始事件起點。穩定恢復由 C++ Monitor 判定，通知端核對事件、版本及起訖。恢復包含持續時間、模式變化與其他未結故障。沒有原事件的恢復只留終態待對帳。不同 ID 表示新案。已解除或被取代的舊警告不再排程。
+- **輸出**　子流程輸出 msg.payload，status 固定 MOCK_ONLY，包含 event_id、phase、level、retry_key、created、attempts、outcome、text 等。created 與 attempts.at 使用模擬主機的 Unix 毫秒，event_time 來自原始事件。API_ACCEPTED 僅代表假接收器受理，FAILED 與 UNKNOWN 分別代表失敗與結果不明。無推播時不輸出，待送與 SUPERSEDED 可在節點 context 的 ledger 查核。
+- **重試**　依 [LINE 推播格式](https://developers.line.biz/en/reference/messaging-api/#send-push-message) 組裝請求並使用 [相同的重試鍵](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)。送前登記 UUID 與內文，逾時或 5xx 在模擬中等待 1、2 秒，總計最多三次，24 小時後不重試。200 或同鍵已受理的 409 結束，其他 4xx 留查。
+- **限制**　Node-RED 預設 context 僅在記憶體，測試可序列化還原狀態，未驗證實際斷電持久化。TODO D 與 C 以通知唯一鍵、已驗證事件和嘗試紀錄接入 SQLite 交易，驗證重啟不重送、落盤失敗不推播。正式 HTTPS、白名單與手機收訊須另經核准，T28 仍需手機證據。
