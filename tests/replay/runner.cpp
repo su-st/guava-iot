@@ -1,8 +1,12 @@
 #include <iostream>
 #include "control.hpp"
 #include "mock.hpp"
+#include "../core/mock_monitor.hpp"
+#include <string>
 using namespace guava;
-int main() {
+int main(int argc,char** argv) {
+    if (argc==2 && std::string(argv[1])=="--monitor") return runMonitor();
+    if (argc!=1) return 2;
     Policy p{};
     if (!(std::cin>>p.low>>p.high>>p.dark>>p.bright>>p.gap>>p.max_lease>>p.recovery_samples)) return 2;
     State s{};

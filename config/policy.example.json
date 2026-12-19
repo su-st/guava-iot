@@ -4,6 +4,8 @@
   "dark_s": null,
   "bright_s": null,
   "max_gap_s": null,
+  "suspect_s": null,
+  "feedback_max_age_s": null,
   "threshold": null,
   "feedback_timeout_s": null,
   "command_ttl_s": null,

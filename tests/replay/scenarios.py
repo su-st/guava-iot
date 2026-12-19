@@ -24,7 +24,7 @@ def case(label, samples, day="2026-12-22", start="17:30", field=True, official=T
         unavailable = opts.get("no_schedule",False)
         lines.append([2 if opts.get("restart") else int(n==0),now,opts.get("mono",seconds),int(opts.get("clock",clock)),int(online),
                       *window(setting,opts.get("field_end","06:32"),field and not unavailable),*window("17:22","06:31",official and not unavailable),
-                      value or 0,opts.get("health",1 if value is not None else 3),opts.get("sample",seconds*1000),opts.get("feedback",0),
+                      value or 0,opts.get("health",1 if value is not None else 3),opts.get("sample",opts.get("mono",seconds)*1000),opts.get("feedback",0),
                       int("feedback" in opts),opts.get("cmd",0),now+30,now+opts.get("lease",60)])
         expected.append((label,result,strategy,"NONE" if unavailable else "FIELD" if field and not expired else
                          "CWA" if official and not expired else "NONE",opts))

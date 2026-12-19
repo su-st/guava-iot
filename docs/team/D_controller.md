@@ -29,3 +29,22 @@ $py = ".\.venv\Scripts\python.exe"
 - 初次可疑不開故障。確定失效後，可疑、恢復觀察或再失效均不解除。待連續足量的有效新樣本才發出一次 Ambient 清除訊號。無有效官方排程時維持保守關閉。
 - A 須提供與單調時鐘同源的 sampled_ms，僅在診斷通過後回報 Valid。D 從設定載入 Policy.recovery_samples，未設或小於 2 時不自動解除。模擬值 3 僅用於測試。
 - D 在板端整合時，須在安全狀態改變時保存 checkpoint，開機先驗證場域、版本及完整性，再以 restore 還原。未能驗證應保持禁止開燈。重啟不得沿用單調時間或手動 ON。此版只驗證記憶體內保存與還原，尚未接 ESP32 非揮發儲存、正式事件 ID、LINE 或實際燈具。
+
+## 第三階段第一批｜d/core 離線控制
+
+本次範圍為 R3、R4、R6 及 R7 的事件交接。沿用 MQTT v1.1 和 A 的 Mock。每次開機建立一個 Monitor，傳入已驗證的田區與官方夜窗、時間、樣本和命令。每輪僅呼叫一次 Monitor.update，內部使用同一個 step。update 會更新 Input 的光學有效狀態與逾時旗標。呼叫端按回傳目標的變化要求驅動，禁止把驅動受理當成亮燈。
+
+- 低光與高光以不同採樣時間戳的跨度計算。時間過舊、倒序、未來或非有限值不可當作有效量測。可疑時暫時維持輸出，持續超過 suspect_s 轉故障。恢復期間以 RECOVERING 交接，僅容許 S0 正式備援。無官方夜窗時保守關閉。
+- 變更燈具命令後，確認必須使用命令後新鮮且健康的燈旁樣本。確認後仍監看持續不符或回饋過期。達逾時鎖住開燈，不能以 S0 重試。feedback_timeout_s 與 feedback_max_age_s 為兩個不同的限制，未核定的正式設定均留空。
+- 事件使用裝置、開機 ID 和遞增序號識別。每種類別獨立開案，持續故障不重發，恢復沿用 ID，復發另編。沒有可信時間的故障不補造起訖，保留狀態位元供核對。模擬器僅組裝 AUTO 案例的事件，交由原契約 Receiver 驗證，不實際發布。
+
+在專案根目錄依 README 重新編譯 runner，跑完原基準與 --edges，再用 PowerShell 執行：
+
+```powershell
+$env:PYTHONPATH = "."
+$env:GUAVA_WSL = "1"
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core -v
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests/contracts -v
+```
+
+使用 Windows 原生 runner 時將 GUAVA_WSL 設為 0。tests/core/test_monitor.py 的 5、4、2 秒僅為合成測試的可疑、回饋逾時及回饋時效。T03～05、T08～12、T16、T22、T24 僅驗證模擬分支。TODO D 於實板整合前接入持久化時間及事件、命令 ID、驅動拒絕處理和正式 MQTT 傳輸，需以同一事件核對斷電、重送、ACK 和實際光學結果，硬體核定前保持停用。

@@ -1,5 +1,6 @@
 #pragma once
 #include "hardware.hpp"
+#include <cmath>
 namespace guava {
 // 絕對秒與單調秒分離。由呼叫者傳入同一晚的整對日出沒。
 struct Window {
@@ -20,15 +21,27 @@ struct Input {
     SampleFrame frame;
     Command cmd;
 };
-struct Policy { float low, high; int dark, bright, gap, max_lease, recovery_samples=0; };
+struct Policy {
+    float low, high;
+    int dark, bright, gap, max_lease, recovery_samples=0;
+    int suspect_s=0; // 未另指定時沿用最大可接受缺樣間隔
+};
 struct State {
     bool on=false, locked=false;
-    int64_t dark_since=-1, bright_since=-1, last=-1, lease=0, until=0;
+    int64_t dark_since_ms=-1, bright_since_ms=-1;
+    int64_t last=-1, lease=0, until=0;
     Operation manual=Operation::None;
     unsigned faults=0;
     int64_t night_day=-1, hard_stop=0, last_seen_ms=-1;
     bool closed=false, ambient_failed=false;
     int good=0;
+    int64_t suspect_since=-1;
+    Health effective=Health::Missing;
+    bool low_confirmed=false, high_confirmed=false;
+    void resetLight() {
+        dark_since_ms=bright_since_ms=-1;
+        low_confirmed=high_confirmed=false;
+    }
 };
 enum Fault : unsigned { Ambient=1, Lamp=2, Time=4, Offline=8, Official=16, Schedule=32 };
 // 交給板端保存的安全狀態。只接受已驗證、同場域的紀錄，不保存開燈指令。
@@ -71,24 +84,37 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
     bool field=i.field.usable(i.now), official=i.cwa.usable(i.now);
     const Window& normal=field ? i.field : i.cwa;
     auto health=i.frame.ambient.health;
-    // Valid 由上游完成電氣診斷及新鮮度檢查。重複輪詢同一筆不可累計。
+    // A 提供電氣診斷，D 檢查時效與順序。時間窗按採樣毫秒而非輪詢次數累積。
     const bool gap = s.last>=0 && (i.mono<s.last || i.mono-s.last>p.gap);
     const auto stamp=i.frame.ambient.sampled_ms;
-    if (health!=Health::Valid || gap || !i.clock) s.good=0;
+    const auto now_ms=i.mono*1000;
+    const auto max_age=int64_t(p.gap)*1000;
+    const bool fresh=stamp>s.last_seen_ms;
+    const bool hole=fresh && s.last_seen_ms>=0 && stamp-s.last_seen_ms>max_age;
+    if (health==Health::Valid) {
+        if (!std::isfinite(i.frame.ambient.value) || stamp<0 || stamp>now_ms)
+            health=Health::Invalid;
+        else if (stamp<s.last_seen_ms || now_ms-stamp>max_age)
+            health=Health::Stale;
+    }
+    if (health==Health::Suspect) {
+        if (s.suspect_since<0) s.suspect_since=i.mono;
+        if (i.mono-s.suspect_since >= (p.suspect_s>0 ? p.suspect_s : p.gap))
+            health=Health::Invalid;
+    } else s.suspect_since=-1;
+    if (health!=Health::Valid || gap || hole || !i.clock) s.good=0;
     if (health!=Health::Valid && health!=Health::Suspect) s.ambient_failed=true;
-    if (i.clock && s.ambient_failed && health==Health::Valid && stamp>s.last_seen_ms &&
-        stamp>=0 && stamp<=i.mono*1000 && i.mono*1000-stamp<=int64_t(p.gap)*1000 &&
-        p.recovery_samples>=2) {
-        if (s.last_seen_ms>=0 && stamp-s.last_seen_ms>int64_t(p.gap)*1000) s.good=0;
+    if (i.clock && s.ambient_failed && health==Health::Valid && fresh && p.recovery_samples>=2) {
         if (++s.good>=p.recovery_samples) {
             s.ambient_failed=false;
             s.good=0;
         }
     }
     // 正常期與失時期間讀過的樣本也不能在恢復時重算。
-    if (stamp>s.last_seen_ms && stamp<=i.mono*1000)
+    if (fresh && stamp<=now_ms)
         s.last_seen_ms=stamp;
     bool failed=s.ambient_failed;
+    s.effective=failed && health==Health::Valid ? Health::Recovering : health;
     bool suspect=health==Health::Suspect && !failed;
     const Window& window=failed ? i.cwa : normal;
     auto f=i.frame.feedback;
@@ -101,13 +127,13 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
         return Decision{on,strategy,field?"FIELD":official?"CWA":"NONE",
                         s.faults & ~old, old & ~s.faults};
     };
-    if (i.mono < s.last || i.mono-s.last > p.gap || failed || suspect)
-        s.dark_since=s.bright_since=-1;
+    if (gap || hole || failed || suspect) s.resetLight();
     s.last=i.mono;
     // 使用臺灣當地日落日期作夜晚鍵。保留本夜最早已知截止，即使來源失效。
     const auto day=[](int64_t t){ return (t+8*3600)/86400; };
     const int64_t key=day(normal.sunset);
     const bool paired=!(field && official) || key==day(i.cwa.sunset);
+    if (!paired || key<s.night_day) s.faults|=Schedule;
     if (i.clock && (field || official) && paired && key>=s.night_day && (i.now>=normal.sunset || (official && i.now>=i.cwa.sunset))) {
         int64_t stop=normal.cutoff;
         if (official && i.cwa.cutoff<stop) stop=i.cwa.cutoff;
@@ -124,10 +150,11 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
         if (remaining>p.max_lease) return finish(false,"BLOCKED");
         s.until=i.mono+(remaining>0 ? remaining : 0);
     }
-    if (!i.clock || !paired || key<s.night_day || !window.usable(i.now) || s.locked || p.low>=p.high ||
+    if (!i.clock || (s.faults & Schedule) || s.locked || !std::isfinite(p.low) ||
+        !std::isfinite(p.high) || p.low>=p.high ||
         p.dark<=0 || p.bright<=0 || p.gap<=0 || p.max_lease<=0) {
         if (s.manual==Operation::On) s.manual=Operation::None;
-        s.dark_since=s.bright_since=-1;
+        s.resetLight();
         return finish(false,"BLOCKED");
     }
     bool night=window.contains(i.now) && (key!=s.night_day || !s.closed);
@@ -143,20 +170,21 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
     }
     if (!night && s.manual==Operation::On) s.manual=Operation::None;
     if (s.manual!=Operation::None) {
-        s.dark_since=s.bright_since=-1;
+        s.resetLight();
         return finish(s.manual==Operation::On,"MANUAL");
     }
     if (failed) return finish(night,"S0");
     if (suspect) return finish(night && s.on,"HOLD");
-    float x=i.frame.ambient.value;
-    if (x<p.low) {
-        if (s.dark_since<0) s.dark_since=i.mono;
-    } else s.dark_since=-1;
-    if (x>p.high) {
-        if (s.bright_since<0) s.bright_since=i.mono;
-    } else s.bright_since=-1;
-    bool dark=s.dark_since>=0 && i.mono-s.dark_since>=p.dark;
-    bool bright=s.bright_since>=0 && i.mono-s.bright_since>=p.bright;
-    return finish(night && (s.on ? !bright : dark),"NORMAL");
+    if (fresh) {
+        const float x=i.frame.ambient.value;
+        auto sustained=[stamp](bool matches,int64_t& since,int seconds) {
+            if (!matches) { since=-1; return false; }
+            if (since<0) since=stamp;
+            return stamp-since>=int64_t(seconds)*1000;
+        };
+        s.low_confirmed=sustained(x<p.low,s.dark_since_ms,p.dark);
+        s.high_confirmed=sustained(x>p.high,s.bright_since_ms,p.bright);
+    }
+    return finish(night && (s.on ? !s.high_confirmed : s.low_confirmed),"NORMAL");
 }
 }
