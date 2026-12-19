@@ -17,6 +17,53 @@ const empty=()=>({incidents:{},jobs:{}});
 const add=(s,m=fault,route=topic)=>register(s,route,m,cfg,randomUUID,0,false);
 const text=j=>JSON.parse(j.body).messages[0].text;
 
+// 用實際匯出的 Function 模擬跨部署共用帳本及殘留的舊計時器。
+function retryFixture() {
+    const {build}=require('../../node-red/notify/build.cjs');
+    let now=1000, saved;
+    const timers=[], sent=[];
+    const context={get:()=>structuredClone(saved),set:(_,v)=>{saved=structuredClone(v);}};
+    const node={send:m=>sent.push(m.payload)};
+    const RED={util:{generateId:()=>randomUUID().replaceAll('-','').slice(0,16)}};
+    const Clock=class extends Date {static now(){return now;}};
+    function run(boot, event, responses=[]) {
+        const code=build(responses,boot)[1];
+        new Function('context','node','RED','Date','setTimeout','msg',event?code.func:code.initialize)(
+            context,node,RED,Clock,fn=>timers.push(fn),{topic,payload:event,retain:false});
+    }
+    run(cfg.device_boot,base,[500,200]);
+    const original=Object.values(saved.jobs)[0];
+    assert.equal(original.outcome,'PENDING');
+    now+=2000;
+    return {run, original, sent, retry:()=>timers.shift()(), old:()=>saved.jobs[original.key]};
+}
+
+test('L02 同一開機初始化可續送且舊計時器不重送',()=>{
+    const f=retryFixture();
+    f.run(cfg.device_boot);
+    f.retry();
+    assert.deepEqual(f.sent.map(j=>j.retry_key),[f.original.retry_key]);
+    assert.equal(f.old().outcome,'API_ACCEPTED');
+});
+
+test('L02 不同開機初始化先隔離，保留舊證據並准許新案',()=>{
+    const f=retryFixture();
+    f.run('sim-new');
+    f.retry();
+    assert.equal(f.sent.length,0);
+    assert.deepEqual(f.old(),{...f.original,outcome:'RECONCILE'});
+    f.run('sim-new',{...base,boot_id:'sim-new',event_id:'new-action'});
+    assert.deepEqual(f.sent.map(j=>j.event_id),['new-action']);
+});
+
+test('L02 新開機即時事件使先前重試計時器失效',()=>{
+    const f=retryFixture();
+    f.run('sim-new',{...base,boot_id:'sim-new',event_id:'new-action'});
+    f.retry();
+    assert.deepEqual(f.sent.map(j=>j.event_id),['new-action']);
+    assert.equal(f.old().outcome,'RECONCILE');
+});
+
 test('J02 保留事件或不明旗標不可建案、發送或取消待送工作',()=>{
     const s=empty();
     for(const flag of [true,undefined,null,'false',0]) {
