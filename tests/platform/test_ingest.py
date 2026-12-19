@@ -38,8 +38,8 @@ class Ingest(unittest.TestCase):
             self.assertTrue(out["ok"] and out["stored"], (k, out))
             self.assertEqual(out["kind"], k)
         self.assertEqual(self.count("messages"), 6)
-        # 遙測與狀態重送：Receiver 不擋，由資料庫唯一鍵辨識為同內容，不重複入庫
-        for k in ("telemetry", "status", "ack"):
+        # QoS 1 重送：六種都要視為已存，事件與命令不可被 Receiver 誤判為 revision/duplicate 拒收
+        for k in KINDS:
             out = self.send(load(BASE / "examples/valid" / (k + ".json")))
             self.assertEqual((out["ok"], out["stored"]), (True, False), (k, out))
         self.assertEqual(self.count("messages"), 6)

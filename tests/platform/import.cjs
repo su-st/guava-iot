@@ -7,7 +7,10 @@ const notify=require("../../node-red/notify/subflow.json");
 assert.deepEqual(flows,[...notify,...platform]);
 assert.equal(new Set(flows.map(n=>n.id)).size,flows.length);
 const dir=fs.mkdtempSync(path.resolve(".venv/nr-check-"));
-fs.writeFileSync(path.join(dir,"flows.json"),JSON.stringify(flows));
+// 測試副本：Broker 不自動連線（維持離線），入庫寫到暫存資料庫
+const testFlows=flows.map(n=>n.type==="mqtt-broker"?{...n,autoConnect:false}
+ :n.type==="daemon"?{...n,args:n.args+" --db "+path.join(dir,"ingest.sqlite").replace(/\\/g,"/")}:n);
+fs.writeFileSync(path.join(dir,"flows.json"),JSON.stringify(testFlows));
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const timer=setTimeout(()=>process.exit(2),15000);
 (async()=>{
@@ -40,6 +43,22 @@ const timer=setTimeout(()=>process.exit(2),15000);
  await wait(200);
  assert.equal(log.length,3);
  console.log("Node-RED import, inject, mock, isolation, dedup and recovery OK");
+ // C 入庫路徑：封裝 → daemon(ingest.py) → 分流，正常進「入庫成功」、反例進「拒收」
+ const byName=name=>RED.nodes.getNode(platform.find(n=>n.name===name).id);
+ const okLog=[],rejLog=[];
+ byName("入庫成功").on("input",m=>okLog.push(m.payload));
+ byName("拒收").on("input",m=>rejLog.push(m.payload));
+ const wrap=byName("封裝入庫行");
+ for(let i=0;i<50 && !byName("ingest.py").running;i++) await wait(100);
+ const raw=k=>Buffer.from(JSON.stringify(require(`../../contracts/v1/examples/valid/${k}.json`)));
+ wrap.receive({topic:"guava/sim/esp01/telemetry",payload:raw("telemetry"),retain:false});
+ wrap.receive({topic:"guava/sim/esp01/telemetry",payload:raw("telemetry"),retain:false});
+ wrap.receive({topic:"guava/esp01/telemetry",payload:raw("telemetry"),retain:false});
+ for(let i=0;i<100 && okLog.length+rejLog.length<3;i++) await wait(100);
+ assert.deepEqual(okLog.map(r=>r.stored),[true,false]);
+ assert.equal(rejLog.length,1);
+ assert.equal(rejLog[0].reason,"route");
+ console.log("Node-RED MQTT ingest, redelivery and reject OK");
  await RED.stop();
  clearTimeout(timer);
 })().catch(e=>{console.error(e);process.exit(1)});

@@ -125,5 +125,175 @@
     "x": 780,
     "y": 120,
     "wires": []
+  },
+  {
+    "id": "c100000000000000",
+    "type": "tab",
+    "label": "C MQTT 入庫",
+    "disabled": false,
+    "info": "模擬 topic guava/sim/esp01/# → 契約驗證 → SQLite。從專案根目錄啟動 Node-RED，Broker 僅本機 127.0.0.1:1883。"
+  },
+  {
+    "id": "c100000000000001",
+    "type": "mqtt-broker",
+    "name": "本機 Broker（模擬）",
+    "broker": "127.0.0.1",
+    "port": "1883",
+    "clientid": "guava-platform-sim",
+    "autoConnect": true,
+    "usetls": false,
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true,
+    "autoUnsubscribe": true,
+    "birthTopic": "",
+    "birthQos": "0",
+    "birthRetain": "false",
+    "birthPayload": "",
+    "birthMsg": {},
+    "closeTopic": "",
+    "closeQos": "0",
+    "closeRetain": "false",
+    "closePayload": "",
+    "closeMsg": {},
+    "willTopic": "",
+    "willQos": "0",
+    "willRetain": "false",
+    "willPayload": "",
+    "willMsg": {},
+    "userProps": "",
+    "sessionExpiry": ""
+  },
+  {
+    "id": "c100000000000002",
+    "type": "mqtt in",
+    "z": "c100000000000000",
+    "name": "訂閱模擬裝置",
+    "topic": "guava/sim/esp01/#",
+    "qos": "1",
+    "datatype": "buffer",
+    "broker": "c100000000000001",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 120,
+    "y": 100,
+    "wires": [
+      [
+        "c100000000000003"
+      ]
+    ]
+  },
+  {
+    "id": "c100000000000003",
+    "type": "function",
+    "z": "c100000000000000",
+    "name": "封裝入庫行",
+    "func": "// 保留原始 bytes 與 retained 旗標，交給 ingest.py 用 D 的驗證器檢查\nif (!Buffer.isBuffer(msg.payload)) return null;\nmsg.payload = JSON.stringify({topic: msg.topic, b64: msg.payload.toString(\"base64\"), retained: msg.retain === true});\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 300,
+    "y": 100,
+    "wires": [
+      [
+        "c100000000000004"
+      ]
+    ]
+  },
+  {
+    "id": "c100000000000004",
+    "type": "daemon",
+    "z": "c100000000000000",
+    "name": "ingest.py",
+    "command": ".venv/Scripts/python.exe",
+    "args": "node-red/storage/ingest.py",
+    "autorun": true,
+    "cr": true,
+    "redo": true,
+    "op": "lines",
+    "closer": "SIGKILL",
+    "x": 460,
+    "y": 100,
+    "wires": [
+      [
+        "c100000000000005"
+      ],
+      [
+        "c100000000000008"
+      ],
+      [
+        "c100000000000008"
+      ]
+    ]
+  },
+  {
+    "id": "c100000000000005",
+    "type": "function",
+    "z": "c100000000000000",
+    "name": "分流結果",
+    "func": "let r;\ntry { r = JSON.parse(msg.payload); }\ncatch (e) { return [null, {payload: {ok: false, reason: \"daemon_output\"}}]; }\nmsg.payload = r;\nreturn r.ok ? [msg, null] : [null, msg];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 620,
+    "y": 100,
+    "wires": [
+      [
+        "c100000000000006"
+      ],
+      [
+        "c100000000000007"
+      ]
+    ]
+  },
+  {
+    "id": "c100000000000006",
+    "type": "debug",
+    "z": "c100000000000000",
+    "name": "入庫成功",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 800,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "c100000000000007",
+    "type": "debug",
+    "z": "c100000000000000",
+    "name": "拒收",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 790,
+    "y": 120,
+    "wires": []
+  },
+  {
+    "id": "c100000000000008",
+    "type": "debug",
+    "z": "c100000000000000",
+    "name": "ingest 錯誤與結束碼",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 660,
+    "y": 180,
+    "wires": []
   }
 ]

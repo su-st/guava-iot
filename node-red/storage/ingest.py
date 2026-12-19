@@ -10,6 +10,8 @@
 """
 import argparse, base64, json, sqlite3, sys
 from pathlib import Path
+# daemon 節點無法設定 PYTHONPATH，自行加入專案根目錄以載入 contracts
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from jsonschema import ValidationError
 from contracts.v1.validate import SIM, Receiver, time
 
@@ -41,6 +43,16 @@ def handle(db, receiver, line, now):
         retained = bool(env.get("retained", False))
     except (ValueError, KeyError, TypeError) as e:
         return {"ok": False, "reason": "envelope", "detail": type(e).__name__}
+    # QoS 1 重送或重啟重放：完全相同的原文已入庫就直接視為已存。
+    # Receiver 會記住事件修訂與命令 ID，若再交給它，同一封包會被誤判成 revision/duplicate。
+    try:
+        known = db.execute("SELECT body FROM messages WHERE body=?", (raw.decode("utf8"),)).fetchone()
+    except UnicodeDecodeError:
+        known = None
+    if known:
+        m = json.loads(known[0])
+        if topic == receiver.topic(m["kind"]):
+            return result(topic, m, stored=False)
     try:
         m = receiver.accept(raw, topic, now, retained)
     except ValidationError as e:
@@ -59,6 +71,10 @@ def handle(db, receiver, line, now):
         if not db.execute("SELECT 1 FROM messages WHERE body=?", (body,)).fetchone():
             return reject(db, topic, raw, "conflict")
         stored = False
+    return result(topic, m, stored)
+
+
+def result(topic, m, stored):
     out = {"ok": True, "stored": stored, "topic": topic, "kind": m["kind"],
            "device": m["device_id"], "seq": m["seq"], "message": m}
     for k in ("event_id", "revision", "command_id"):
@@ -74,7 +90,8 @@ def main(argv=None):
     # 模擬模式依 config/simulation.json 固定時間驗證，與契約測試一致
     now = time(SIM["now"])
     db, receiver = connect(args.db), Receiver()
-    sys.stdout.reconfigure(encoding="utf-8")  # Windows 預設 cp950，中文事件說明會出錯
+    # Windows 預設 cp950 與 \r\n；固定 UTF-8 與 \n，Node-RED 才能正確逐行切分
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     stdin = open(sys.stdin.fileno(), encoding="utf8", closefd=False)
     for line in stdin:
         if line.strip():
