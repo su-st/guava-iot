@@ -31,7 +31,7 @@ Dashboard 2.0 網址 http://127.0.0.1:1880/dashboard （只在本機）。左側
 | 日照排程 | 最新 schedule 的版本、來源、期限、三日日出日落、日落校正；未收到顯示空狀態 |
 | 歷史紀錄 | 資料庫查詢（類型、台灣時間範圍、最多 100／500／2000 筆，含拒收）與 CSV 下載；下方為本次啟動後記憶體紀錄 50 筆 |
 | 節能估算（T14） | 每夜 18:00–06:00 比較 12 h：確認亮／確認滅／未知／失聯／命令要求亮（另列）、判定（可比較、有缺口、進行中、無資料）、節省 kWh；每日累計依本地午夜切分 |
-| 設備診斷 | MQTT 連線、入庫程式、裝置、寫入筆數、拒收（中文原因＋代碼）、裝置時鐘 |
+| 設備診斷 | MQTT 連線、入庫程式、裝置、寫入筆數、拒收（中文原因＋代碼）、通知子流程（D）、裝置時鐘 |
 
 即時執行時 ingest.py 用 `--clock real` 依本機時間驗證；單元測試仍用 simulation.json 固定時間。
 
@@ -47,12 +47,14 @@ Dashboard 2.0 網址 http://127.0.0.1:1880/dashboard （只在本機）。左側
 .venv\Scripts\python.exe node-red/storage/energy.py --end 2026-12-19 --days 7 --csv data/simulated/output/nights.csv
 ```
 
+事件通知：分流「入庫成功」→「已驗證事件交 D」（只放行 kind=event 且 stored=true，QoS 1 重送不再通知）→ D 子流程實例（沿用子流程定義 `a124000000000003`，不改 D 的節點）→「通知結果」→ 平台狀態。目前 D 回 `MOCK_ONLY`，不送 LINE。
+
 改畫面：編修 `ui/build_ui.py`，執行 `.venv\Scripts\python.exe node-red/ui/build_ui.py`（可加目標檔與 `--db`，測試站用；預設改寫 platform.json 的 C Dashboard 與模擬裝置節點，重複執行結果相同），再跑 merge.py 與 import.cjs。
 
 分頁「C 模擬裝置」是無硬體時的展示用 ESP32：每 10 秒 telemetry、上線 status，收到 command 回 ACCEPTED 再 APPLIED。只用 guava/sim/esp01/*，資料標 simulation，畫面標「模擬資料，非實測」。實機接上後停用此分頁。command_seq 以毫秒時間遞增，重啟後仍大於舊值。平台與模擬裝置共用同一 Broker 連線，兩個重疊訂閱會讓命令到兩次，模擬裝置前的「命令去重」依 command_id 只處理一次。
 
 TODO C（輸入／輸出／通過條件）：
-- 入庫成功的 event 接 D 子流程，取代測試路由；通過：import.cjs 驗證 event 經子流程得到 MOCK_ONLY。
+- 通知狀態入庫（C，待 D 定義回傳欄位）：輸入 D 回傳的 event_id、phase、收件別名、送出狀態及時間，寫入 notifications 表；通過：同一事件階段只一筆、重試鍵唯一。
 - 正式儲存（C，依 D 開通正式 topic 與 measured 契約後）：輸入 guava/esp01/* 實測訊息，輸出獨立正式資料庫；通過：simulation 與 measured 分庫、T25 缺值不補造。
 - 綠光功率（A 提供、C 設定）：輸入 A 核定的綠光配置功率，寫入 config/platform.env 的 LAMP_POWER_W；通過：節能頁顯示「設定值」且 kWh 可由 nights.csv 手算核對。
 - 異常通知區；實測模式的可信時間來源。

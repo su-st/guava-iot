@@ -60,6 +60,18 @@ const timer=setTimeout(()=>process.exit(2),15000);
  assert.equal(rejLog.length,1);
  assert.equal(rejLog[0].reason,"route");
  console.log("Node-RED MQTT ingest, redelivery and reject OK");
+ // 入庫成功的 event 交 D 通知子流程：第一次入庫才通知，QoS 1 重送不重複通知
+ const nLog=[];
+ byName("通知結果").on("input",m=>nLog.push(m.payload));
+ wrap.receive({topic:"guava/sim/esp01/event",payload:raw("event"),retain:false});
+ wrap.receive({topic:"guava/sim/esp01/event",payload:raw("event"),retain:false});
+ for(let i=0;i<100 && okLog.length<4;i++) await wait(100);
+ await wait(200);
+ assert.deepEqual(okLog.slice(2).map(r=>[r.kind,r.stored]),[["event",true],["event",false]]);
+ assert.equal(nLog.length,1);
+ assert.equal(nLog[0].status,"MOCK_ONLY");
+ assert.equal(JSON.parse(nLog[0].key)[1],require("../../contracts/v1/examples/valid/event.json").event_id);
+ console.log("Node-RED stored event to D notify subflow, no repeat on redelivery OK");
  await RED.stop();
  clearTimeout(timer);
 })().catch(e=>{console.error(e);process.exit(1)});

@@ -5,6 +5,7 @@
 - 主題切換鈕 widget:ui，Teleport 到標題列，每頁可用
 - 平台狀態函式：遙測、狀態、ACK、事件、排程、拒收、節點狀態，記憶體紀錄 50 筆
 - 模擬裝置命令去重（重疊訂閱會讓同一命令到兩次）
+- 入庫成功的 event 交 D 通知子流程（沿用 D 子流程 ID），結果進平台狀態與設備診斷
 - 歷史頁資料庫查詢：參數白名單 → exec 執行 storage/query.py（唯讀）→ 結果表與 CSV 下載
 - 不動 MQTT 契約與入庫程式
 用法：build_ui.py [目標 JSON，預設 node-red/platform.json] [--db 查詢的 SQLite，預設 platform.sqlite]
@@ -795,6 +796,9 @@ export default {
    const db = { c: stored ? 'ok' : 'unknown', s: stored ? '寫入中' : '尚無寫入', d: '新寫入 ' + stored + ' 筆・重送略過 ' + (p.dupes || 0) + ' 筆' }
    const rj = p.rejects || 0
    const rej = { c: rj ? 'warn' : 'ok', s: rj ? rj + ' 筆' : '無', d: rj ? '最近原因：' + p.lastReject.reason + '（' + this.ago(p.lastReject.t) + '）' : '格式或語意不符的訊息會被拒收並記錄' }
+   const nt = p.notify || {}
+   const ntf = !nt.count ? { c: 'unknown', s: '尚無事件', d: '入庫成功的事件會交給 D 的通知子流程（目前只模擬，不送 LINE）' }
+    : { c: 'idle', s: nt.last.status === 'MOCK_ONLY' ? '僅模擬' : nt.last.status, d: '已交 ' + nt.count + ' 筆・最近 ' + nt.last.event_id + ' ' + nt.last.phase + '（' + this.ago(nt.last.t) + '）' }
    const clk = !t ? { c: 'unknown', s: '未知', d: '尚無遙測' } : t.time_valid ? { c: 'ok', s: '有效', d: '來源 ' + t.time_source } : { c: 'error', s: '無效', d: '裝置時間不可信' }
    return [
     { k: 'MQTT Broker', icon: 'mdi-access-point-network', ...mq },
@@ -802,6 +806,7 @@ export default {
     { k: 'ESP32 裝置', icon: 'mdi-chip', ...dev },
     { k: '資料庫寫入', icon: 'mdi-database-outline', ...db },
     { k: '拒收訊息', icon: 'mdi-shield-alert-outline', ...rej },
+    { k: '通知子流程（D）', icon: 'mdi-bell-outline', ...ntf },
     { k: '裝置時鐘', icon: 'mdi-clock-outline', ...clk }
    ]
   }
@@ -819,6 +824,7 @@ const now = Date.now();
 const p = context.get('p') || { started: now, telemetry: null, status: null, schedule: null, scheduleAt: null, received: null,
     ctl: { mode: null, lamp_command: null, lamp_feedback: null, cmd: null }, cmds: [], log: [], counts: {}, dupes: 0, rejects: 0, lastReject: null, nodes: {} };
 const c = p.ctl;
+p.notify = p.notify || { count: 0, last: null };
 const done = s => ['APPLIED', 'TIMEOUT', 'REJECTED', 'FAILED', 'NO_DEVICE'].includes(s);
 const log = (cat, cls, text) => { p.log.unshift({ t: now, cat, cls, text }); if (p.log.length > 50) p.log.length = 50; };
 if (msg.payload && typeof msg.payload.ok === 'boolean' && !p.nodes.ingest) p.nodes.ingest = { fill: 'green', text: 'running', t: now, inferred: true };
@@ -841,6 +847,10 @@ if (msg.status) {                                   // 節點狀態（MQTT 連�
     p.cmds.unshift(c.cmd); if (p.cmds.length > 10) p.cmds.length = 10;
     if (c.cmd.stage === 'NO_DEVICE') log('control', 'error', opTxt[c.cmd.operation] + '：裝置未上線，沒有送出');
     else log('control', 'pending', '送出命令：' + opTxt[c.cmd.operation] + '（' + c.cmd.command_id + '）');
+} else if (msg.topic === 'notify/result') {           // D 通知子流程回傳（目前只模擬，不送 LINE）
+    const r = msg.payload || {};
+    p.notify.count++; p.notify.last = { t: now, status: r.status, event_id: r.event_id, phase: r.phase };
+    log('system', 'idle', '通知（' + (r.status === 'MOCK_ONLY' ? '僅模擬，未實際送出' : r.status) + '）：' + r.event_id + ' ' + r.phase);
 } else if (msg.topic === 'tick') {
     if (!(c.cmd && !done(c.cmd.stage) && now - c.cmd.sent > 30000)) return null;
     c.cmd.stage = 'TIMEOUT';
@@ -922,7 +932,8 @@ TEMPLATES = [  # id, group, name, format, wires
 STYLE_ID, THEMEW_ID, STATUS_ID = i2(80), i2(81), i2(90)
 QUERY_ID, QPARAM_ID, QEXEC_ID, QRESULT_ID = i2(77), i2(41), i2(42), i2(43)
 ENERGY_ID, EPARAM_ID, EEXEC_ID, ERESULT_ID = i2(78), i2(44), i2(45), i2(46)
-OWN = {p[0] for p in PAGES} | {g[0] for g in GROUPS} | {t[0] for t in TEMPLATES} | {STYLE_ID, THEMEW_ID, STATUS_ID, QUERY_ID, QPARAM_ID, QEXEC_ID, QRESULT_ID, ENERGY_ID, EPARAM_ID, EEXEC_ID, ERESULT_ID}
+EVT_ID, NOTIFY_INST, NRES_ID, D_SUBFLOW = "c100000000000010", "c100000000000011", "c100000000000012", "a124000000000003"
+OWN = {p[0] for p in PAGES} | {g[0] for g in GROUPS} | {t[0] for t in TEMPLATES} | {STYLE_ID, THEMEW_ID, STATUS_ID, QUERY_ID, QPARAM_ID, QEXEC_ID, QRESULT_ID, ENERGY_ID, EPARAM_ID, EEXEC_ID, ERESULT_ID, EVT_ID, NOTIFY_INST, NRES_ID}
 base_page = next(n for n in flows if n["id"] == PAGE)
 
 flows = [n for n in flows if not (n["type"] == "ui-button" and n.get("z") == TAB2)]
@@ -930,7 +941,7 @@ flows = [n for n in flows if n["id"] not in OWN or n["id"] in (PAGE,)]
 for n in flows:
     if n["id"] == BASE: n.update(navigationStyle="fixed")
     if n["id"] == THEME_NODE: n["colors"].update(primary="#1F4A3B", bgPage="#F4F5EF", groupOutline="#E3E5DC")
-    if n["id"] == SPLIT_ID: n["wires"] = [["c100000000000006", STATE_ID], ["c100000000000007", STATE_ID]]
+    if n["id"] == SPLIT_ID: n["wires"] = [["c100000000000006", STATE_ID, EVT_ID], ["c100000000000007", STATE_ID]]
     if n["id"] == STATE_ID: n.update(func=STATE, outputs=1, wires=[[t[0] for t in TEMPLATES]])
     if n["id"] == "c300000000000004":
         n["func"] = n["func"].replace("ambient_health: 'VALID', control_strategy: 'NORMAL',",
@@ -985,6 +996,21 @@ flows.append({"id": EEXEC_ID, "type": "exec", "z": TAB2, "name": "energy.py（�
 flows.append({"id": ERESULT_ID, "type": "function", "z": TAB2, "name": "節能結果", "func": ERESULT, "outputs": 1,
               "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 780, "y": 620,
               "wires": [[ENERGY_ID]]})
+# 已驗證事件交 D 通知子流程：只送新入庫（stored=true）的 event，沿用 D 的子流程定義 ID，不改 D 的節點
+flows.append({"id": EVT_ID, "type": "function", "z": TAB1, "name": "已驗證事件交 D",
+              "func": "// 只放行通過 Receiver 驗證且第一次入庫的 event；QoS 1 重送（stored=false）不再通知\n"
+                      "const r = msg.payload || {};\nif (r.ok !== true || r.kind !== 'event' || r.stored !== true || !r.message) return null;\n"
+                      "return { topic: r.topic, payload: r.message };",
+              "outputs": 1, "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 740, "y": 160,
+              "wires": [[NOTIFY_INST]]})
+flows.append({"id": NOTIFY_INST, "type": "subflow:" + D_SUBFLOW, "z": TAB1, "name": "D 通知（模擬）", "x": 940, "y": 160,
+              "wires": [[NRES_ID]]})
+flows.append({"id": NRES_ID, "type": "function", "z": TAB1, "name": "通知結果",
+              "func": "// D 回傳 key = [device, event_id, phase, 通道]；轉成平台狀態可讀的欄位\n"
+                      "let k = [];\ntry { k = JSON.parse(msg.payload.key); } catch (e) {}\n"
+                      "return { topic: 'notify/result', payload: { status: msg.payload.status, event_id: k[1] || null, phase: k[2] || null, detail: msg.payload } };",
+              "outputs": 1, "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 1120, "y": 160,
+              "wires": [[STATE_ID]]})
 # 模擬裝置命令去重：兩個重疊訂閱共用同一 broker 連線，命令會收到兩次
 DEDUP_ID = "c300000000000010"
 for n in flows:
