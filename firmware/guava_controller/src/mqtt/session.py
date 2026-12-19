@@ -53,6 +53,14 @@ class SimulationHost(Receiver):
         if event["event_type"] in ("LAMP_ON", "LAMP_OFF"):
             if previous not in (None, "REQUESTED") or phase not in ("REQUESTED", "CONFIRMED", "FAILED"):
                 return "phase"
+            if prior and event["command_id"] != prior["command_id"]:
+                return "command_id"
+            # FAILED 可已切換至保護關閉。只有確認時要求命令與回饋同時吻合。
+            target = "ON" if event["event_type"] == "LAMP_ON" else "OFF"
+            if phase in ("REQUESTED", "CONFIRMED") and event["lamp_command"] != target:
+                return "lamp_command"
+            if phase == "CONFIRMED" and event["lamp_feedback"] != target:
+                return "lamp_feedback"
         elif (phase not in ("DEGRADED", "FAILED", "RECOVERED") or previous == "RECOVERED"
               or (previous == "FAILED" and phase == "DEGRADED")):
             return "phase"

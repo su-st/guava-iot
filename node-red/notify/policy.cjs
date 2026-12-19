@@ -70,10 +70,13 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
             Date.parse(m.recovered_at)<Date.parse(m.started_at) ||
             Date.parse(m.recovered_at)>Date.parse(m.timestamp) : m.recovered_at !== null))
         return skip('INVALID');
-    if (phase === 'CONFIRMED' && (m.lamp_feedback !== target || m.lamp_command !== target))
+    if (lamp && phase !== 'FAILED' && m.lamp_command !== target) return skip('UNCONFIRMED');
+    if (phase === 'CONFIRMED' && m.lamp_feedback !== target)
         return skip('UNCONFIRMED');
     const incident = JSON.stringify([m.site_id,m.device_id,id]);
     const previous = state.incidents[incident];
+    if (lamp && previous && Object.hasOwn(previous,'commandId') && previous.commandId !== m.command_id)
+        return skip('COMMAND_CONFLICT');
     if (previous && (previous.closed || rev <= previous.rev || previous.type !== type ||
         (previous.unresolved && !recovered && state.status?.seq > m.seq) ||
         previous.start !== m.started_at || phase === 'REQUESTED' ||
@@ -91,7 +94,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
     const unresolved = !closed && m.started_at===null && state.status?.seq>m.seq &&
         !state.status.active.includes(id);
     state.incidents[incident] = {type,rev,phase,closed:closed || unresolved,start:m.started_at,
-        id,seq:m.seq,boot:m.boot_id,strategy:m.control_strategy,unresolved,
+        id,seq:m.seq,boot:m.boot_id,strategy:m.control_strategy,unresolved,commandId:m.command_id,
         origin:previous?.origin ?? mode, reason:previous?.reason ?? m.decision_reason};
     if (unresolved) {
         cancel(incident);
@@ -141,7 +144,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         '原因 '+(lamp && previous && !m.decision_reason.startsWith(previous.reason+'/') ? previous.reason+' → ' : '')+m.decision_reason+'，處置 '+m.action,
         '實際模式 '+mode+'，依據 '+m.basis+'，正常來源 '+m.normal_source,
         '環境光 '+m.ambient_health+'，排程'+(m.schedule_valid?'有效':'無效'),
-        '目前燈具命令 '+m.lamp_command+'，光學回饋 '+m.lamp_feedback,
+        '本事件命令 '+m.lamp_command+(phase === 'CONFIRMED' ? '，確認時回饋 ' : '，事件當時光學回饋 ')+m.lamp_feedback,
         '候選預估（未致動） S1 '+candidate(m.candidate_s1)+'、S2 '+candidate(m.candidate_s2),
         '限制 '+m.limitations
     ];

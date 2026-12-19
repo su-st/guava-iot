@@ -130,11 +130,12 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
     s.effective=failed && health==Health::Valid ? Health::Recovering : health;
     bool suspect=health==Health::Suspect && !failed;
     const Window& window=failed ? i.cwa : normal;
+    const bool missing=!window.usable(i.now);
     auto f=i.frame.feedback;
     if (i.feedback_due && f!=(s.on ? Feedback::On : Feedback::Off)) s.locked=true;
     unsigned old=s.faults;
     s.faults=(failed?Ambient:0u)|(s.locked?Lamp:0u)|(!i.clock?Time:0u)|
-        (!i.online?Offline:0u)|(!official?Official:0u)|(!window.usable(i.now)?Schedule:0u);
+        (!i.online?Offline:0u)|(!official?Official:0u)|(missing?Schedule:0u);
     bool accepted=false;
     auto finish=[&](bool on,const char* strategy) {
         s.on=on;
@@ -147,7 +148,8 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
     const auto day=[](int64_t t){ return (t+8*3600)/86400; };
     const int64_t key=day(normal.sunset);
     const bool paired=!(field && official) || key==day(i.cwa.sunset);
-    if (!paired || key<s.night_day) s.faults|=Schedule;
+    const bool inconsistent=!paired || ((field || official) && key<s.night_day);
+    if (inconsistent) s.faults|=Schedule;
     if (i.clock && (field || official) && paired && key>=s.night_day && (i.now>=normal.sunset || (official && i.now>=i.cwa.sunset))) {
         int64_t stop=normal.cutoff;
         if (official && i.cwa.cutoff<stop) stop=i.cwa.cutoff;
@@ -164,15 +166,16 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
         if (remaining>p.max_lease) return finish(false,"BLOCKED");
         s.until=i.mono+(remaining>0 ? remaining : 0);
     }
-    if (!i.clock || (s.faults & Schedule) || s.locked || i.off_unconfirmed || !std::isfinite(p.low) ||
-        !std::isfinite(p.high) || p.low>=p.high ||
+    // 無排程時可能也沒有光照門檻。只允許保存 OFF，不能據此解除停控。
+    const bool bad_threshold=!std::isfinite(p.low) || !std::isfinite(p.high) || p.low>=p.high;
+    if (!i.clock || s.locked || i.off_unconfirmed || inconsistent || ((field || official) && bad_threshold) ||
         p.dark<=0 || p.bright<=0 || p.gap<=0 || p.max_lease<=0) {
         if (s.manual==Operation::On) s.manual=Operation::None;
         s.resetLight();
         return finish(false,"BLOCKED");
     }
-    bool night=window.contains(i.now) && (key!=s.night_day || !s.closed);
-    accepted=i.cmd.op==Operation::Auto && i.now<i.cmd.expires;
+    bool night=!missing && window.contains(i.now) && (key!=s.night_day || !s.closed);
+    accepted=!missing && i.cmd.op==Operation::Auto && i.now<i.cmd.expires;
     if (s.manual!=Operation::None && (i.mono>=s.until || i.now>=s.lease || accepted)) {
         s.on=false; // 回到自動時不可沿用手動開燈的狀態
         s.manual=Operation::None;
@@ -186,6 +189,10 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
         accepted=true;
         s.lease=i.cmd.lease;
         s.until=i.mono+(s.lease-i.now);
+    }
+    if (missing) {
+        s.resetLight();
+        return finish(false,"BLOCKED");
     }
     if (s.manual!=Operation::None) {
         s.resetLight();
