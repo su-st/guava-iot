@@ -39,21 +39,30 @@ class MqttTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=".venv", prefix="solar_")
         self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name)
+        self.start_runner()
+
+    def start_runner(self):
         cmd = (["wsl.exe","-d","Ubuntu","--","./.venv/runner-linux"]
                if os.environ.get("GUAVA_WSL")=="1" else [".venv/runner.exe"])
-        self.runloop = subprocess.Popen([*cmd,"--mqtt",Path(folder.name).name],
+        self.runloop = subprocess.Popen([*cmd,"--mqtt",self.directory.name],
             text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.addCleanup(self.stop)
+        self.addCleanup(self.stop, self.runloop)
         self.write(KEY-86400, KEY+86400*5, 3600, 5, 0, -1, SIM["dark_s"], SIM["bright_s"],
                    SIM["max_gap_s"], SIM["max_lease_s"], SIM["recovery_samples"])
         self.session = Session()
         self.rx = Receiver()
         self.log = []
 
-    def stop(self):
-        self.runloop.stdin.close()
-        self.assertEqual(self.runloop.wait(timeout=10), 0)
-        self.runloop.stdout.close()
+    def stop(self, runner):
+        if not runner.stdin.closed:
+            runner.stdin.close()
+            self.assertEqual(runner.wait(timeout=10), 0)
+            runner.stdout.close()
+
+    def restart(self):
+        self.stop(self.runloop)
+        self.start_runner()
 
     def write(self, *tokens):
         print(*tokens, file=self.runloop.stdin, flush=True)
