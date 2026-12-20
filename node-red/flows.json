@@ -168,7 +168,7 @@
     "id": "c100000000000002",
     "type": "mqtt in",
     "z": "c100000000000000",
-    "name": "訂閱模擬裝置 guava/sim/esp01/#",
+    "name": "訂閱模擬裝置",
     "topic": "guava/sim/esp01/#",
     "qos": "1",
     "datatype": "buffer",

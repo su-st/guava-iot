@@ -1122,7 +1122,7 @@ for n in flows:
                      + (" --boot-file " + ARGS.boot_file if ARGS.boot_file else "")
                      + (" --source measured" if MEASURED else ""))
     if n["id"] == MQTT_IN:
-        n.update(topic=ROOT + "#", name=("訂閱實測裝置 " if MEASURED else "訂閱模擬裝置 ") + ROOT + "#")
+        n.update(topic=ROOT + "#", name="訂閱實測裝置" if MEASURED else "訂閱模擬裝置")  # 名稱過長會超出編輯器畫布
     if n["id"] == TAB1 and (MEASURED or ROOT != "guava/sim/esp01/"):
         n["info"] = ("實測" if MEASURED else "模擬") + f" topic {ROOT}# → 契約驗證 → SQLite {ARGS.db}。Node-RED 只連本機 Broker。"
     if n["id"] == "c100000000000001" and MEASURED:
