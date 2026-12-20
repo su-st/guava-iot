@@ -9,13 +9,25 @@
 #include "src/board/guard_image.hpp"
 #include "src/drivers/mock.hpp"
 #include "fixture.hpp"
+#ifdef GUAVA_A_BENCH
+#include "src/board/acquisition.hpp"
+#include <esp32_sensor_source.hpp>
+#endif
 SET_LOOP_TASK_STACK_SIZE(16384)
 
 namespace {
 using namespace guava;
 using namespace guava::board;
 using board_test::schedule;
+int64_t started=0, previous=-1;
+#ifdef GUAVA_A_BENCH
+int64_t elapsedMs() { return (esp_timer_get_time()-started)/1000; }
+Esp32SensorSource source(elapsedMs); // 刻意不呼叫 begin(true)
+SensorAcquisition inputs(source,{4095,LightDirection::BrighterLower,3000,6000},{1000,2500});
+ReadOnlyBench hardware(inputs);
+#else
 Mock hardware;
+#endif
 Network network;
 // 預設建置沒有實驗網路設定，未提供者永不啟動無線電。
 const Lab* lab=nullptr;
@@ -24,12 +36,13 @@ MemoryStore memory;
 using Controller=Runtime<MemoryStore>;
 Controller* controller=nullptr;
 Session<MemoryStore>* session=nullptr;
-int64_t started=0, previous=-1;
 }
 
 const Lab* guavaLab() __attribute__((weak));
 void setup() {
+#ifndef GUAVA_A_BENCH
     lab=guavaLab ? guavaLab() : nullptr;
+#endif
     static Controller app(hardware,memory,
         lab ? lab->clock : ClockPolicy{schedule.updated,schedule.expires,300,2},
         {0,-1},board_test::policy,{4,2});
@@ -53,6 +66,14 @@ void setup() {
 }
 
 void loop() {
+#ifdef GUAVA_A_BENCH
+    if (elapsedMs()==previous) { delay(1); return; }
+    if (!inputs.refresh()) controller->inhibit();
+    auto stamp=elapsedMs();
+    if (previous>=0 && stamp-previous<100) { delay(1); return; }
+    previous=stamp;
+    controller->cycle(stamp,0,false,nullptr,[](const Transition&){});
+#else
     const int64_t second=(esp_timer_get_time()-started)/1000000;
     if (second==previous) { delay(1); return; }
     previous=second;
@@ -74,5 +95,6 @@ void loop() {
             return network.send(k,body);
         });
     });
+#endif
 }
 #endif

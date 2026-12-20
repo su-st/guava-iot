@@ -58,8 +58,7 @@ public:
         const auto& f=p.settings.forecast;
         if (f.target!=p.night || !f.frozen || f.frozen>p.cwa.sunset ||
             !f.s1 || policy.dark<=0 || policy.gap<=0 ||
-            !std::isfinite(f.offset_min) ||
-            std::abs(double(f.dark-p.cwa.sunset)-60*f.offset_min)>0.001 ||
+            !matchesDark(f.dark,p.cwa.sunset,f.offset_min) ||
             f.s1!=std::max(p.cwa.sunset,f.dark+policy.dark) || f.s1>=stop)
             return reset("S0","NO_VALID_HISTORY");
         if (already_lit_) {
@@ -76,7 +75,7 @@ public:
             b.synchronous && b.clean && sample.health==Health::Valid &&
             std::isfinite(sample.value) && sample.value>=p.settings.minimum &&
             sample.value<=p.settings.maximum && ms>=0 && ms>=last_ &&
-            ms<=i.mono*1000 && i.mono*1000-ms<=gap;
+            ms<=i.sampleClock() && i.sampleClock()-ms<=gap;
         // 同時戳異值使該次證據失效，包含剛達標的樣本。重讀原值不能消除衝突。
         if (usable && ms==last_ && sample.value!=last_value_) {
             conflicting_=true;

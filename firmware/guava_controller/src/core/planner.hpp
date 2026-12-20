@@ -49,6 +49,14 @@ struct Forecast {
     double offset_min=0;
     NormalSource source=NormalSource::None;
 };
+// R5：以偏差秒而非大數值 epoch 處理二進位浮點尾差，保留原始分鐘。
+inline bool matchesDark(int64_t dark,int64_t sunset,double minutes) {
+    const double seconds=minutes*60.0;
+    if (dark<=0 || sunset<=0 || !std::isfinite(seconds)) return false;
+    const double nearest=std::round(seconds);
+    const double rounded=std::abs(seconds-nearest)<=1e-9 ? nearest : std::ceil(seconds);
+    return double(dark-sunset)==rounded;
+}
 struct Settings {
     float minimum=0, low=0, high=0, maximum=0;
     bool inverted=false;
@@ -83,8 +91,7 @@ struct Plan {
     int64_t predictedReady(int dark_s) const {
         const auto& f=settings.forecast;
         if (!cwa.valid || f.target!=night || !f.frozen || f.frozen>cwa.sunset ||
-            !f.dark || dark_s<=0 || !std::isfinite(f.offset_min) ||
-            std::abs(double(f.dark-cwa.sunset)-60*f.offset_min)>0.001 ||
+            dark_s<=0 || !matchesDark(f.dark,cwa.sunset,f.offset_min) ||
             f.source!=(field.valid ? NormalSource::Field : NormalSource::Cwa)) return 0;
         const auto expected=std::max(field.valid?field.sunset:cwa.sunset,f.dark+dark_s);
         return expected==f.ready && expected<stop() ? expected : 0;

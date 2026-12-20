@@ -22,6 +22,8 @@ struct Input {
     Command cmd;
     int64_t settings_version=0;
     bool off_unconfirmed=false;
+    int64_t mono_ms=-1;
+    int64_t sampleClock() const { return mono_ms<0 ? mono*1000 : mono_ms; }
 };
 struct Policy {
     float low, high;
@@ -101,7 +103,7 @@ inline Decision step(State& s, const Input& i, const Policy& p) {
     // A 提供電氣診斷，D 檢查時效與順序。時間窗按採樣毫秒而非輪詢次數累積。
     const bool gap = s.last>=0 && (i.mono<s.last || i.mono-s.last>p.gap);
     const auto stamp=i.frame.ambient.sampled_ms;
-    const auto now_ms=i.mono*1000;
+    const auto now_ms=i.sampleClock();
     const auto max_age=int64_t(p.gap)*1000;
     const bool fresh=stamp>s.last_seen_ms;
     const bool hole=fresh && s.last_seen_ms>=0 && stamp-s.last_seen_ms>max_age;

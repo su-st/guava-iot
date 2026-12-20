@@ -97,8 +97,9 @@ public:
             loaded=true;
         }
         if (now && schedule) planner.install(*schedule,now,store);
-        // 核心以整秒檢查樣本時限。使用同一時間邊界，禁止將未來樣本倒填。
-        const auto boundary=i.mono*1000;
+        // UTC 排程用秒，採集與光學回饋使用同一開機期的完整毫秒。
+        i.mono_ms=ms;
+        const auto boundary=ms;
         i.frame=hw.poll(boundary);
         i.frame.feedback=hw.tick(boundary);
         const SampleFrame raw=i.frame;

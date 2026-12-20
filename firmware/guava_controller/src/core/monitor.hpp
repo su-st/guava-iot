@@ -42,7 +42,7 @@ class Monitor {
 
     // 只接受這次命令之後的光學樣本。逾時前未知不算確認，也不反覆致動。
     bool overdue(Input& i, const FeedbackPolicy& limits) {
-        const auto ms=i.mono*1000;
+        const auto ms=i.sampleClock();
         const auto& sample=i.frame.lamp;
         const auto stamp=sample.sampled_ms;
         if (sample.health!=Health::Valid || stamp<=changed_ms_ || stamp>ms ||
@@ -157,7 +157,7 @@ public:
             }
         }
         if (changed) {
-            changed_ms_=i.mono*1000;
+            changed_ms_=i.sampleClock();
             mismatch_since_=i.mono;
             action_=begin(i);
             const char* why=state_.locked?"SAFETY_LOCK":!i.clock?"CLOCK_INVALID":

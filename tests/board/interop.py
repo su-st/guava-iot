@@ -14,6 +14,7 @@ args = argparse.ArgumentParser()
 args.add_argument("--solar", type=Path)
 args.add_argument("--platform", type=Path)
 args.add_argument("--native", action="store_true")
+args.add_argument("--broker", type=Path, help="WSL 隔離 Mosquitto 與 Paho 測試目錄")
 opt = args.parse_args()
 base = BASE / "examples/valid"
 now = time(SIM["now"])
@@ -107,6 +108,13 @@ def platform():
     assert [m["lamp_command"] for m in acks]==["ON","OFF","OFF"]
     assert [m["command_id"] for m in acks]==[json.loads(line[1:])["command_id"] for line in lines]
     assert [x[1] for x in trace]==[2,3,3]
+    if opt.broker:
+        proc=subprocess.run(["wsl.exe","-d","Ubuntu","--","python3","-B",
+            "tests/board/broker.py",opt.broker.as_posix(),schedule.as_posix()],
+            input=("\n".join(lines)+"\n").encode(),stdout=subprocess.PIPE,check=True,timeout=60)
+        packets=json.loads(proc.stdout)
+        assert packets[-1]["kind"]=="event" and packets[-1] in packets[:-1]
+        replies=packets[:-1]
     spec=importlib.util.spec_from_file_location("c_receiver",path/"storage/ingest.py")
     ingest=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ingest)
@@ -122,7 +130,7 @@ def platform():
                 result=store(m)
                 assert result.get("stored"), (m["kind"],result.get("reason"))
             event=next(m for m in replies if m["kind"]=="event")
-            assert store(event).get("stored") is False
+            assert store(packets[-1] if opt.broker else event).get("stored") is False
             print("C ON/OFF/AUTO -> D -> C SQLite",len(replies),"stored, event redelivery OK")
         finally:
             db.close()

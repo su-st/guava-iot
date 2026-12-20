@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <string>
 #include <cmath>
+#include <cstdlib>
 #include "wire.hpp"
 #include "../core/planner.hpp"
 
@@ -45,7 +46,12 @@ class Syntax {
             if (take(stop)) return true;
             do {
                 if (obj) {
-                    if (!quoted() || !take(':')) return false;
+                    space();
+                    auto key=p;
+                    if (!quoted()) return false;
+                    bool offset=p-key==12 && !std::memcmp(key,"\"offset_min\"",12);
+                    if (!take(':')) return false;
+                    if (offset) { space(); offsetStart=p; }
                     ++keys;
                 }
                 if (!value(depth-1)) return false;
@@ -69,6 +75,7 @@ class Syntax {
     }
     int keys=0;
 public:
+    const char* offsetStart=nullptr;
     Syntax(const char* data,int length):p(data),end(data+length) {}
     bool valid(int count) { if (!value(6)) return false; space(); return p==end && keys==count; }
 };
@@ -109,7 +116,7 @@ inline bool solar(Obj d,bool field,int64_t day,Solar& out) {
     out={stamp(rise),stamp(set)};
     return src==(field?"FIELD":"A-B0062-001") && day<=out.rise && out.rise<out.set && out.set<day+86400;
 }
-inline bool parseSchedule(Obj m,int64_t now,Snapshot& s) {
+inline bool parseSchedule(Obj m,int64_t now,Snapshot& s,const char* token,const char* end) {
     if (!shape(m,{"schema_version","device_id","site_id","data_source","boot_id","seq","timestamp","time_valid",
         "kind","schedule_version","timezone","source","updated_at","valid_until","days","config_version",
         "calibration","threshold","lux_model_version"}) || m["timezone"]!="Asia/Taipei" ||
@@ -166,8 +173,18 @@ inline bool parseSchedule(Obj m,int64_t now,Snapshot& s) {
     if (!c["valid"].as<bool>()) return c["offset_min"].isNull() && c["predicted_dark"].isNull() &&
         c["predicted_ready"].isNull() && c["s1_ready"].isNull();
     f.dark=stamp(c["predicted_dark"]); f.ready=stamp(c["predicted_ready"]); f.s1=stamp(c["s1_ready"]);
-    f.offset_min=c["offset_min"].as<double>();
-    return dates.size()==3 && c["offset_min"].is<double>() && std::isfinite(f.offset_min) && f.dark && f.ready && f.s1;
+    // ArduinoJson 會將部分短數字存為 float（如 -1.05）。從已核對的 JSON
+    // 數字重新讀成 double，避免轉為秒後跨越整秒邊界。
+    if (!token || !c["offset_min"].is<double>()) return false;
+    auto finish=token;
+    while (finish<end && std::strchr("-+0123456789.eE",*finish)) ++finish;
+    std::string number(token,finish);
+    char* tail=nullptr;
+    f.offset_min=std::strtod(number.c_str(),&tail);
+    if (number.empty() || tail!=number.c_str()+number.size()) return false;
+    const auto& target=s.days[(f.target-s.days[0].start)/86400];
+    return dates.size()==3 && c["offset_min"].is<double>() &&
+           matchesDark(f.dark,target.cwa.set,f.offset_min) && f.ready && f.s1;
 }
 struct Order {
     std::string id;
@@ -178,15 +195,16 @@ inline bool decode(Kind k,const char* data,int size,int retain,const Identity& c
                    int64_t now,Snapshot& s,Order& order) {
     bool cmd=k==Kind::Command;
     if ((!cmd && k!=Kind::Schedule) || !data || size<=0 || unsigned(size)>route(k).limit ||
-        retain<0 || retain>1 || (cmd && retain) || !ident(cfg.deviceBoot) || !ident(cfg.hostBoot) ||
-        !Syntax(data,size).valid(cmd?15:19+33+12+7)) return false;
+        retain<0 || retain>1 || (cmd && retain) || !ident(cfg.deviceBoot) || !ident(cfg.hostBoot)) return false;
+    Syntax syntax(data,size);
+    if (!syntax.valid(cmd?15:19+33+12+7)) return false;
     JsonDocument doc;
     if (deserializeJson(doc,data,size,DeserializationOption::NestingLimit(6)) || doc.overflowed()) return false;
     auto m=doc.as<Obj>();
     if (m["schema_version"]!="1.1" || m["device_id"]!="esp01" || m["site_id"]!="sim-site" ||
         m["data_source"]!="simulation" || m["boot_id"]!=cfg.hostBoot.c_str() || !natural(m["seq"]) ||
         !m["time_valid"].is<bool>() || !m["time_valid"].as<bool>() || !stamp(m["timestamp"])) return false;
-    if (!cmd) return m["kind"]=="schedule" && parseSchedule(m,now,s);
+    if (!cmd) return m["kind"]=="schedule" && parseSchedule(m,now,s,syntax.offsetStart,data+size);
     if (!shape(m,{"schema_version","device_id","site_id","data_source","boot_id","seq","timestamp","time_valid",
         "kind","target_boot_id","command_id","command_seq","operation","expires_at","lease_until"}) ||
         m["kind"]!="command" || m["target_boot_id"]!=cfg.deviceBoot.c_str() ||

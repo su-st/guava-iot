@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime.hpp"
+#include "soil.hpp"
 #include "decode.hpp"
 #include <ctime>
 
@@ -73,14 +74,16 @@ class Session {
     int pendingRetain=0;
     bool wasOnline=false;
     struct PendingEvent { std::string body; bool critical=false; };
-    PendingEvent backlog[8]{};
+    // 一般事件八格。額外共用六格，讓已解除的事件能送出終態。
+    static constexpr unsigned regular=8, capacity=regular+6;
+    PendingEvent backlog[capacity]{};
     unsigned waiting=0;
     void remove(unsigned i) {
         for (;i+1<waiting;++i) backlog[i]=std::move(backlog[i+1]);
         backlog[--waiting]={};
     }
-    void defer(std::string body,bool priority) {
-        if (waiting==8) {
+    void defer(std::string body,bool priority,bool recovered) {
+        if (waiting==capacity || (waiting>=regular && !recovered)) {
             ++dropped;
             if (!priority) return;
             unsigned i=0;
@@ -144,7 +147,7 @@ class Session {
         j["ambient_sensor_ok"]=ok;
         if (!ok && app.state().effective==Health::Valid) j["ambient_health"]="INVALID";
         channel("lamp",f.lamp,f.lamp.health,"lamp_sensor_raw");
-        channel("soil",f.soil,f.soil.health,"soil_raw");
+        bool soilOk=channel("soil",f.soil,f.soil.health,"soil_raw");
         const auto& t=f.temperature;
         const auto& h=f.humidity;
         auto dh=t.health!=Health::Valid?t.health:h.health;
@@ -155,13 +158,17 @@ class Session {
         } else { j["temperature_c"]=nullptr; j["humidity_pct"]=nullptr; }
         j["ambient_lux"]=nullptr; j["ambient_lux_estimated"]=nullptr;
         j["lux_model_version"]=nullptr; j["lux_reference_type"]=nullptr;
-        j["soil_relative_pct"]=nullptr; j["lux_estimate_valid"]=false;
+        float pct;
+        if (soilOk && soil.relative(f.soil,pct)) j["soil_relative_pct"]=pct;
+        else j["soil_relative_pct"]=nullptr;
+        j["lux_estimate_valid"]=false;
         j["lamp_sensor_role"]="LAMP_FEEDBACK"; j["ambient_aux_valid"]=false;
         j["firmware_version"]="board-mock-v2.1";
     }
 public:
     unsigned dropped=0,invalid=0;
-    Session(Runtime<Store>& r,Identity id):app(r),cfg(id) {}
+    const SoilProfile soil;
+    Session(Runtime<Store>& r,Identity id,SoilProfile profile={}):app(r),cfg(id),soil(profile) {}
     std::string will() {
         JsonDocument j;
         base(j,Kind::Status,0);
@@ -228,7 +235,8 @@ public:
                 !serializeJson(j,body)) { ++dropped; return; }
             if (k==Kind::Event) {
                 if (!online || waiting || !send(k,body))
-                    defer(std::move(body),j["severity"]=="CRITICAL");
+                    defer(std::move(body),j["severity"]=="CRITICAL" || j["phase"]=="RECOVERED",
+                          j["phase"]=="RECOVERED");
             } else if (online && !send(k,body)) ++dropped;
         };
         if (receipt) {

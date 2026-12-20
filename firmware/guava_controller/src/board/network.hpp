@@ -87,10 +87,16 @@ class Network {
             if (xQueueReceive(net.outgoing,&item,portMAX_DELAY)!=pdTRUE) continue;
             std::unique_ptr<Message> packet(item);
             auto r=route(item->k);
-            if (!net.ready() || item->epoch!=net.current.load() ||
-                esp_mqtt_client_get_outbox_size(net.client)+int(item->body.size())+71>16384 ||
-                esp_mqtt_client_enqueue(net.client,r.topic,item->body.data(),item->body.size(),
-                                        r.qos,r.retain,true)<0) ++net.losses;
+            // 同次開機的歷史事件跨重連仍有效。SDK 暫時無空間時只讓傳送任務等待。
+            // 過期的狀態、遙測及 ACK 不跨會話重送。
+            for (;;) {
+                if (net.ready() && (item->k==Kind::Event || item->epoch==net.current.load()) &&
+                    esp_mqtt_client_get_outbox_size(net.client)+int(item->body.size())+71<=16384 &&
+                    esp_mqtt_client_enqueue(net.client,r.topic,item->body.data(),item->body.size(),
+                                            r.qos,r.retain,true)>=0) break;
+                if (item->k!=Kind::Event) { ++net.losses; break; }
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
         }
     }
     bool startClient() {

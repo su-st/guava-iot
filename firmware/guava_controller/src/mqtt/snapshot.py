@@ -1,5 +1,6 @@
 """v1.1 已驗證排程轉桌面核心欄位。"""
 import re
+import math
 
 from contracts.v1.validate import time
 
@@ -19,6 +20,18 @@ def schedule_epoch(value):
     return epoch(value)
 
 
+def dark_seconds(minutes):
+    """只在偏差秒域消除最多 1 ns 的整秒浮點尾差，不改寫原始偏差。"""
+    try:
+        seconds = float(minutes) * 60
+    except OverflowError as exc:
+        raise ValueError("numeric_range") from exc
+    if not math.isfinite(seconds):
+        raise ValueError("numeric_range")
+    nearest = round(seconds)
+    return nearest if abs(seconds - nearest) <= 1e-9 else math.ceil(seconds)
+
+
 def fields(m):
     t, c = m["threshold"], m["calibration"]
     if t["unit"] != "ADC":
@@ -34,4 +47,8 @@ def fields(m):
     values.extend([t["valid_min"], t["on_below"], t["off_above"], t["valid_max"],
                    int(t["direction"] == "BRIGHTER_LOW"), epoch(c["target_date"]+"T00:00:00+08:00")])
     values.extend(schedule_epoch(c[k]) for k in ("frozen_at", "predicted_dark", "predicted_ready", "s1_ready"))
+    if c["valid"]:
+        ref = next((d["cwa_sunset"] for d in m["days"] if d["date"] == c["target_date"]), None)
+        if not ref or schedule_epoch(c["predicted_dark"]) - schedule_epoch(ref) != dark_seconds(c["offset_min"]):
+            raise ValueError("prediction")
     return values + [c["offset_min"] or 0, ("NONE", "FIELD", "CWA").index(c["normal_source"])]
