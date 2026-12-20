@@ -73,25 +73,80 @@ class Session {
     std::string waitClock;
     int pendingRetain=0;
     bool wasOnline=false;
-    struct PendingEvent { std::string body; bool critical=false; };
-    // 一般事件八格。額外共用六格，讓已解除的事件能送出終態。
-    static constexpr unsigned regular=8, capacity=regular+6;
+    // 六種故障與一筆操作。未送出的滿載新案只在仍在案時重試。
+    static constexpr unsigned live=7, regular=8, capacity=regular+2*live;
+    struct PendingEvent {
+        std::string body;
+        uint64_t id=0;
+        bool critical=false, terminal=false, overflow=false;
+    };
     PendingEvent backlog[capacity]{};
     unsigned waiting=0;
+    uint64_t previous[live]{};
+    uint64_t delivered[live]{};
+    bool unresolved=false;
+    bool forget(uint64_t id) {
+        for(auto& n:delivered) if(n==id) { n=0; return true; }
+        return false;
+    }
     void remove(unsigned i) {
         for (;i+1<waiting;++i) backlog[i]=std::move(backlog[i+1]);
         backlog[--waiting]={};
     }
-    void defer(std::string body,bool priority,bool recovered) {
-        if (waiting==capacity || (waiting>=regular && !recovered)) {
-            ++dropped;
-            if (!priority) return;
-            unsigned i=0;
-            while (i<waiting && backlog[i].critical) ++i;
-            if (i==waiting) return;
-            remove(i);
+    unsigned opening(uint64_t id) const {
+        for(unsigned i=0;i<waiting;++i)
+            if(backlog[i].id==id && !backlog[i].terminal) return i;
+        return waiting;
+    }
+    void defer(std::string body,const Transition& t) {
+        const auto id=t.incident.serial;
+        const bool terminal=t.revision>1;
+        const unsigned first=opening(id);
+        if (terminal && first==waiting && !forget(id)) {
+            ++dropped; // 開案序列化失敗時也不發孤立終態
+            return;
         }
-        backlog[waiting++]={std::move(body),priority};
+        if (terminal && first<waiting && backlog[first].overflow) {
+            // 平台未看到超額開案，不補歷史告警也不單發恢復。
+            remove(first);
+            ++dropped;
+            return;
+        }
+        if (waiting==capacity) {
+            // 壅塞時只淘汰整對皆未交付的歷史。已送開案的終態必須保留。
+            for(unsigned i=0;i<waiting;++i) {
+                if (!backlog[i].terminal) continue;
+                unsigned j=opening(backlog[i].id);
+                if (j<i) {
+                    remove(i);
+                    remove(j);
+                    ++dropped;
+                    break;
+                }
+            }
+            if (waiting==capacity) { ++dropped; return; }
+        }
+        bool overflow=!terminal && waiting>=regular;
+        backlog[waiting++]={std::move(body),id,!std::strcmp(t.severity,"CRITICAL"),terminal,overflow};
+    }
+    void reconcile(unsigned count) {
+        for(auto& id:previous) {
+            if (!id) continue;
+            bool found=false;
+            app.active([&](uint64_t n){ if(n==id) found=true; });
+            for(unsigned i=0;i<count;++i)
+                if(steps[i].incident.serial==id && steps[i].revision>1) found=true;
+            if(!found) {
+                // 未校時或時間回退，沒有可信終態。不能補造恢復時間。
+                unresolved=true;
+                forget(id);
+                unsigned i=opening(id);
+                if(i<waiting) remove(i);
+            }
+            id=0;
+        }
+        unsigned n=0;
+        app.active([&](uint64_t id){ if(n<live) previous[n++]=id; });
     }
     std::string actionId;
     std::string eventId(uint64_t n) const {
@@ -166,6 +221,7 @@ class Session {
         j["firmware_version"]=measured?"board-bench-v2.1":"board-mock-v2.1";
     }
 public:
+    unsigned queued() const { return waiting; }
     unsigned dropped=0,invalid=0;
     const SoilProfile soil;
     Session(Runtime<Store>& r,Identity id,SoilProfile profile={}):app(r),cfg(id),soil(profile) {}
@@ -229,15 +285,12 @@ public:
             else j["schedule_version"]=app.version();
             j["schedule_valid"]=plan.usable();
         };
-        auto post=[&](Kind k,JsonDocument& j) {
+        auto post=[&](Kind k,JsonDocument& j,const Transition* step=nullptr) {
             std::string body;
             if (j.overflowed() || measureJson(j)>route(k).limit ||
                 !serializeJson(j,body)) { ++dropped; return; }
-            if (k==Kind::Event) {
-                if (!online || waiting || !send(k,body))
-                    defer(std::move(body),j["severity"]=="CRITICAL" || j["phase"]=="RECOVERED",
-                          j["phase"]=="RECOVERED");
-            } else if (online && !send(k,body)) ++dropped;
+            if (step) defer(std::move(body),*step);
+            else if (online && !send(k,body)) ++dropped;
         };
         if (receipt) {
             auto& r=*receipt;
@@ -259,10 +312,7 @@ public:
             post(Kind::Ack,j);
         }
         // ACK 先行，每輪限量補送，保持同案修訂順序，不為網路阻塞控制。
-        if (online) for (unsigned n=0;n<3 && waiting;++n) {
-            if (!send(Kind::Event,backlog[0].body)) break;
-            remove(0);
-        }
+        reconcile(count);
         for (unsigned i=0;i<count;++i) {
             auto& t=steps[i];
             JsonDocument j;
@@ -284,7 +334,26 @@ public:
             j["action"]=lamp?t.type:"OBSERVE"; j["decision_reason"]=t.reason;
             j["basis"]=app.decision().normal_source; j["limitations"]=measured?"BENCH_ADC_ONLY":"MOCK_ADC_ONLY";
             j["notification_status"]="UNSENT";
-            post(Kind::Event,j);
+            post(Kind::Event,j,&t);
+        }
+        if (online) for (unsigned n=0;n<3 && waiting;++n) {
+            unsigned pick=0;
+            for(unsigned i=0;i<waiting;++i)
+                if(backlog[i].critical) { pick=i; break; }
+            // 限制只成功送出開案的慢連線，保留七個新案的空間。
+            if (waiting>=regular+live) {
+                for(unsigned i=0;i<waiting;++i)
+                    if(backlog[i].terminal && opening(backlog[i].id)==waiting) { pick=i; break; }
+            }
+            const auto& item=backlog[pick];
+            if (!send(Kind::Event,item.body)) break;
+            if(!item.terminal) {
+                for(auto id:previous) if(id==item.id) {
+                    for(auto& slot:delivered) if(!slot) { slot=id; break; }
+                    break;
+                }
+            }
+            remove(pick);
         }
         if (lastReport<0 || reconnect || ms-lastReport>=10000 || count || receipt || (schedule && now)) {
             lastReport=ms;
@@ -299,6 +368,8 @@ public:
                     app.active([&](uint64_t id){ a.add(eventId(id)); });
                     if (!success || app.blocked()) j["error"]="LOCKED";
                     else if (dropped) j["error"]="OUTBOX_GAP";
+                    else if (unresolved) j["error"]="RECONCILE";
+                    else if (app.readOnly()) j["error"]="READ_ONLY";
                     else j["error"]=nullptr;
                 } else { detail(j,plan); sensors(j,ms); }
                 post(k,j);

@@ -9,8 +9,11 @@ constexpr int ESP_OK=0,NVS_READONLY=0,NVS_READWRITE=1;
 inline std::map<std::string,std::vector<unsigned char>> persisted;
 inline std::vector<unsigned char> pending;
 inline std::string spaceName;
+constexpr int ESP_ERR_NVS_NOT_FOUND=1;
+inline bool failOpen=false;
 inline bool failCommit=false;
 inline int nvs_open(const char* name,int mode,nvs_handle_t* h) {
+    if(failOpen) return 2;
     spaceName=name; *h=1;
     return mode==NVS_READONLY && !persisted.count(name)?1:0;
 }

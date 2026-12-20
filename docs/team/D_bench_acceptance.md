@@ -10,15 +10,14 @@ A 37089d5 已交付採集、RGB 控制、光學驅動、T5、HardwareAdapter 及
 
 ## 一、離線重現與 Claude 驗收
 
-使用獨立工作目錄，git rev-parse HEAD 核對 D 提供的第四批提交。僅使用已審查的隔離副本，以下路徑若已存在先核對來源，勿覆寫。依 README 及 tests/board/batch3.md 準備專案 Python、WSL Ubuntu g++、Node.js、PlatformIO。Windows PowerShell 在根目錄執行。
+使用獨立工作目錄，git rev-parse HEAD 核對 D 提供的第五批 integration/bench-1221 提交，依 README 完成乾淨建置。下列選用的 B/C 跨組測試另需本機已有對應 Git 物件。僅使用已審查的隔離副本，以下路徑若已存在先核對來源，勿覆寫。依 README 及 tests/board/batch3.md 準備專案 Python、WSL Ubuntu g++、Node.js、PlatformIO。Windows PowerShell 在根目錄執行。
 
 ```powershell
 # 新工作目錄才需解開副本
 New-Item -ItemType Directory .venv/p44 -ErrorAction Stop
-git archive -o .venv/p44/a-new.zip 37089d5
 git archive -o .venv/p44/b.zip cda5b65
 git archive -o .venv/p44/c-new.zip 0e00fd4
-foreach ($n in 'a-new','b','c-new') {
+foreach ($n in 'b','c-new') {
     .\.venv\Scripts\python.exe -m zipfile -e ".venv/p44/$n.zip" ".venv/p44/$n"
 }
 $env:PYTHONPATH='.'
@@ -72,3 +71,13 @@ $env:PYTHONPATH='.'
 請 A 先取得模組正反面、電路圖與元件標記，核對 AO 是分壓、緩衝或其他輸出，確認既有偏壓、供電、輸出阻抗、正常範圍及斷線位置。未完成電氣核對前不接外部偏壓，不預指定電阻或接法。由 A 評估偏壓對正常曲線、ADC 允許範圍及故障可辨性的影響，提出方案再由組長核准。
 
 後續以相同光源及固定距離分組記錄無偏壓基線和核准方案。同次開機涵蓋亮暗、持續強光、單路遮蔽、斷線、復接、RGB 開關，保留雙路 ADC、取樣毫秒、命令、相對位置與獨立真值。按日期與硬體批次分開校正及盲測，報誤報、漏報、復原誤判、偵測延遲及校正偏移。仍重疊就維持可疑／未知，不能宣稱可靠辨識。
+
+## 第五批上板前停止條件
+
+1. 整合目標為 NodeMCU-32S，Arduino-ESP32 2.0.17，DIO 40 MHz，4 MB。這是聯測候選，A 的 Arduino-ESP32 4.0.0 實測證據仍保留。先向 A 取得原 FQBN、編譯日誌、Flash 大小與分割表、原獨立映像和復原方案。D 預設 default.csv 的 NVS 起點 0x9000、長度 0x5000，OTA 資料 0xe000，app0 0x10000、app1 0x150000，各 0x140000。須比對實際板與產出分割表，不能據此猜燒錄位址。
+2. 2.0.17 的 cores/esp32/esp32-hal-misc.c 在 setup 前遇到 NO_FREE_PAGES 或 NEW_VERSION_FOUND 會嘗試擦除整個 NVS。命名空間隔離無法防止。原板 NVS 版本、私有備份與復原可行性未核對，或分割不符，都不得啟動降版映像。不可用擦除排錯。
+3. A 僅複驗 ADC1 34/33/32、12 bit 與衰減設定（A 記錄預設 11 dB，確認兩套實際設定及同光源明暗趨勢，保留 raw）、27 DHT11 確認間隔至少 2500 ms 且連續更新、21/22 I²C OLED 初始化與刷新。土壤仍用電阻叉式，未校正不報百分比。唯讀不接輸出，GPIO18 共陽 RGB 與 WS2812 互斥，25 預留。毋須重跑全部光照實驗。
+4. 正常韌體不建立空白紀錄。首次維護只允許已確認從未配置的裝置，先隔離電源負載與網路、核對板號與備份、由 D 和 A 複核 profile 與模式、取得獨立授權。離線維護介面 provisionBlank 以板上實讀 eFuse 識別、核准設定與模式對照 FirstUse，只在對應命名空間確定不存在時寫入初始 OFF 並讀回比對。缺失不等於新板，無法證明來源就停。首次程序目前只有介面與 stub 測試，未交付板上維護入口。既有第四批紀錄未綁定板號，不自動遷移或清鎖。任何錯誤、已有紀錄或鎖均停止，保存證據。重新啟動及斷電回讀須另驗。
+5. station_read 無 LampDriver.begin，OFF 只表達停控，Unknown 不冒充光學熄滅，無致動也不因逾時新增燈故障。READ_ONLY / NO_ACTUATOR 表示僅採集；GUARD_UNINITIALIZED_OR_INVALID 或 LOCKED 僅允許受限觀察。station_rgb 仍須授權 beginOff，光學未知逾時照常鎖定，ON 一律拒絕。每 boot 最多 48 筆不同命令，滿後新命令觸發 LEDGER_FULL 停控，禁止以重啟規避。停機舊讀值失效。
+6. Session 保留八筆一般空間與兩組各七筆的上限，共 22 筆，事件本文每筆至多 4096 B，最壞本文合計 90112 B，另計字串配置、JSON、網路佇列、SDK 與任務堆疊。每輪最多交付三筆，優先 CRITICAL，壅塞高水位先保留已開案的終態。超額未發開案若先恢復就整案捨棄並報 OUTBOX_GAP。失時無可信終態報 RECONCILE，LOCKED 與 OUTBOX_GAP 優先。需現場測 heap、min、block、stack 及長斷線，Session 交付不代表 Broker PUBACK 或平台入庫，重啟不保留 RAM 待送事件。
+7. 遠端第一跳為 A 私人 Wi-Fi IPv4 的 1884，A 橋接主動連 C 1884。1883 只供模擬，重播隔離。關閉匿名，最小 ACL，另取兩端管理者授權。C 先改 JOINT_BOARD.md、使用可信且不同的 boot 配對，拒絕 SIM boot。實測 site_id 暫沿用相容識別，不能用它判斷來源。
