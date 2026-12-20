@@ -160,6 +160,8 @@ AGENTS.md 禁止調防火牆與自行部署；su-st 同意本次例外：只限�
 
 ### 6.2.1 ESP32 不在 C 這邊：經板子端電腦（A）與 Radmin VPN 轉接
 
+板子端完整步驟（給 A 照做）：[JOINT_BOARD.md](JOINT_BOARD.md)。
+
 實板由 A 保管與測試（AGENTS.md），板上程式由 D 負責。ESP32 只能連當地 Wi-Fi，無法加入 Radmin。路徑：ESP32 →（A 端 Wi-Fi）→ A 電腦的 Mosquitto →（Radmin，帳密）→ C 的 1884 → Node-RED。
 
 Radmin：C 建立有密碼的私人網路（不要用公開網路），網路名稱與密碼私下給 A；A 加入後在清單右鍵 Ping 確認互通，並把 A 的 26.x IP 告訴 C。
