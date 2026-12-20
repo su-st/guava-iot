@@ -1,8 +1,19 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
 
 namespace guava::board {
+struct Backoff {
+    int64_t due=0;
+    int delayMs=1000;
+    bool attempt(int64_t ms) {
+        if (ms<due) return false;
+        due=ms+delayMs;
+        delayMs=std::min(delayMs*2,30000);
+        return true;
+    }
+};
 enum class Kind { Command, Schedule, Status, Event, Ack, Telemetry };
 struct Route { const char* topic; int qos; bool retain; unsigned limit; };
 constexpr Route route(Kind k) {

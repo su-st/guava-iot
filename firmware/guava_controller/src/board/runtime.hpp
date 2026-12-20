@@ -42,34 +42,56 @@ class Runtime {
     uint64_t id=0;
     int64_t last=-1;
     bool stopped=false, target=false, loaded=false;
+    int64_t current=0;
+    SampleFrame samples{};
+    Decision result{false,"BLOCKED","NONE",0,0,false};
 public:
     Runtime(Hardware& h,Store& s,ClockPolicy c,NightPolicy n,Policy p,FeedbackPolicy f)
-        : hw(h),store(s),clock(c),planner(n),policy(p),feedback(f),monitor(s) {}
+        : Runtime(h,s,c,n,p,f,s) {}
+    Runtime(Hardware& h,Store& s,ClockPolicy c,NightPolicy n,Policy p,FeedbackPolicy f,GuardStore& guards)
+        : hw(h),store(s),clock(c),planner(n),policy(p),feedback(f),monitor(guards) {}
 
     bool begin() {
         if (!id) stopped=!hw.requestLamp(false,++id);
         return !stopped;
     }
     bool blocked() const { return stopped || monitor.state().locked; }
+    void inhibit() { stopped=true; }
     bool requested() const { return target; }
     int64_t version() const { return planner.version(); }
+    int64_t time() const { return current; }
+    const State& state() const { return monitor.state(); }
+    const Decision& decision() const { return result; }
+    const SampleFrame& frame() const { return samples; }
+    Plan plan() const { return planner.select(current); }
+    template<class Visit> void active(Visit visit) const { monitor.visitActive(visit); }
 
     // 只接已驗證的同步秒與 Snapshot。原始 MQTT 不得直接進入控制。
     template<class Emit>
     bool cycle(int64_t ms,int64_t sync,bool online,const Snapshot* schedule,Emit emit) {
+        return cycle(ms,sync,online,schedule,emit,[](int64_t){ return Command{}; });
+    }
+    template<class Emit,class Next>
+    bool cycle(int64_t ms,int64_t sync,bool online,const Snapshot* schedule,Emit emit,Next next) {
+        result={false,"BLOCKED","NONE",0,0,false};
+        current=0;
         if (!id) return false;
         if (ms<0 || ms<last) stopped=true;
         last=ms;
-        if (stopped) {
+        auto safeOff=[&](const char* why) {
             // 驅動拒絕或時間倒退後只重試 OFF，保持故障鎖。
             if (hw.requestLamp(false,++id)) target=false;
-            hw.render({{},false,target,"DRIVER_OR_TIME_LOCK"});
+            hw.render({{},false,target,why});
             return false;
-        }
+        };
+        if (stopped) return safeOff("DRIVER_OR_TIME_LOCK");
         Input i{};
         i.mono=ms/1000;
         i.online=online;
         const auto now=clock.read(i.mono,sync);
+        current=now;
+        i.cmd=next(now);
+        if (stopped) return safeOff("COMMAND_GUARD");
         if (now && !loaded) {
             planner.reload(store,now);
             loaded=true;
@@ -81,6 +103,8 @@ public:
         i.frame.feedback=hw.tick(boundary);
         const SampleFrame raw=i.frame;
         const auto d=runPlan(monitor,i,now,planner.select(now),policy,feedback,emit);
+        samples=raw;
+        samples.feedback=i.frame.feedback;
         if (target!=d.on) {
             if (!hw.requestLamp(d.on,++id)) {
                 stopped=true;
@@ -93,6 +117,7 @@ public:
         auto view=raw;
         view.feedback=i.frame.feedback;
         hw.render({view,bool(now),target,d.strategy});
+        result=d;
         return true;
     }
 };
