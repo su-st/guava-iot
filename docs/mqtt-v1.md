@@ -8,9 +8,18 @@
 
 變更紀錄：v1.0 草稿 → v1.1 整組同步升版。修正 day 空物件、時間、租期、事件、健康及 lux 條件，新增分離來源與 S1 預測。因舊稿未部署且新增必填欄位，v1.0 封包不相容。後續破壞性變更升主版。以 [Schema](../contracts/v1/messages.schema.json) 為唯一結構定義，[正常封包](../contracts/v1/examples/valid/) 與 [分層反例](../contracts/v1/examples/invalid/) 直接供測試。
 
+### 第四階段第四批｜組長核准 measured 路由
+
+沿用 v1.1 Schema。新增 Receiver 路由及部署語義，原模擬與重播根目錄不變。[六種合成反覆測試範例](../contracts/v1/examples/measured/) 僅供離線記憶體與臨時 SQLite，嚴禁發布至正式 Broker 或作為量測引用。下表範例大小沿用模擬檔。
+
+- 只接受完全一致的根目錄、尾碼、kind、data_source、esp01 與預先配置的 site_id。C 3f2fb94 沿用 sim-site 站名，板端配合使用同一識別字，來源判定以可信設定、路由及封包共同核驗。這不是田區識別核定。不同來源使用不同程序、帳號、資料庫、命令帳本和通知狀態。
+- C 先以 real 時鐘、可信 boot 檔啟動。device_boot 自當次序列埠帶外交接，host_boot 由 C 預先提供，兩者須不同，禁止沿用模擬開機值。Receiver.topic 可在啟動探測路由，accept 才核驗身分。啟動器必須阻擋缺檔、錯值與未核設定。命令與事件 retain 必須明確為 false。命令有接收期限及租期，重送只可重回原 ACK。歷史事件可補送，按事件 ID 與修訂處理，不以到達時間判為新異常。
+- measured 排程 source 依三日內存在的有效來源為 FIELD、CWA 或 FIELD+CWA。拒絕 SIMULATION、模擬或重播配置版本前綴 sim-、replay-。板端僅接受本機核准的 config_version 及本原型 BRIGHTER_LOW、12 bit 範圍，未核准則拒用。來源字串無法證明資料真實，須由 C 分離發布權、B/D 複核資料與設定，禁止直接重標合成資料。
+- 實測站僅使用私人網路的 1884，模擬維持 1883。LWT 為保留 status，裝置訂閱兩種下行均確認 QoS 1 後才配送命令。設備可發布 telemetry、status、event、ack，只可讀 command、schedule。排程與命令發布權分開授予指定帳號。D 的通知模組現階段只處理模擬且不會發送正式 LINE。
+
 ## 路由與規模
 
-以 MQTT 3.1.1、UTF-8 緊湊 JSON 計。正式 guava/esp01/ 尚未接通，模擬 guava/sim/esp01/，重播 guava/replay/esp01/。下表數字為 bytes。使用者層上限依 [驗證器](../contracts/v1/validate.py)，含額外空白的實際收到長度也計入。
+以 MQTT 3.1.1、UTF-8 緊湊 JSON 計。實測 measured 僅 guava/esp01/，模擬 guava/sim/esp01/，重播 guava/replay/esp01/。下表數字為 bytes。使用者層上限依 [驗證器](../contracts/v1/validate.py)，含額外空白的實際收到長度也計入。
 
 |尾碼與範例|方向|QoS／保留|本版範例|上限|
 |---|---|---|---:|---:|
@@ -31,5 +40,5 @@ RAM 初估收發共 9216、組包 4096、解析工作區暫抓 16384、待送佇
 
 1. 收包端先按 topic 與原始長度限流。Draft 2020-12 必須啟用 FormatChecker。驗證 kind、型別、列舉、必填、time_valid 雙向條件、每日雙來源有效或空、差值可用性、健康旗標與通道讀值、lux 有效組合、ON/OFF 租期、AUTO 空租期、事件修訂及恢復。ambient_lux 永遠 null，模型失效時估值及版本與參考皆空。UNKNOWN 不代表關燈。
 2. Receiver.accept 接收原始 bytes、topic、當前可信時間及 retained。用外部設定核對裝置、場域、環境與 host/device boot，核對日期連續、有效期限、日出先於日落、分鐘差、來源日、門檻及版本。日資料 calc_source=FIELD、cwa_source=A-B0062-001，對應無效時時間和來源均 null。官方更新失敗但快取仍有效，另記更新失敗事件。R5 的 calibration_source 固定 CWA，normal_source 可為 FIELD、CWA、NONE，S1 獨立 s1_ready。公式見架構 §3。
-3. 控制命令以 timestamp 為發送時刻，expires_at 為最後接收界線，lease_until 為手動終點。重複 ID／過舊序列不得再執行。事件修訂遞增，恢復需有有效時間、原始起點與原 ID，無可信起點的跨失時案件留待人工核對。可從修訂 2 開始收到快照，缺少前版另記缺口。接收器只保留本次程序狀態。TODO D 正式持久化、舊 ACK 重回、真實會話驗證及 ACL。模擬器沒有正式路由。
+3. 控制命令以 timestamp 為發送時刻，expires_at 為最後接收界線，lease_until 為手動終點。重複 ID／過舊序列不得再執行。事件修訂遞增，恢復需有有效時間、原始起點與原 ID，無可信起點的跨失時案件留待人工核對。可從修訂 2 開始收到快照，缺少前版另記缺口。接收器只保留本次程序狀態。TODO D 正式持久化、舊 ACK 重回、真實會話驗證及 ACL。模擬器只可用模擬路由。
 4. Node-RED 測試 Inject 只示範事件路由及去重，未接正式驗證器。C 接入前須完成入庫交易與驗證、保留接收時間和原始樣本。網頁只能提出命令，等待 ACK 和獨立回饋。D 只接收核驗後事件，回傳通知狀態，模擬永遠 MOCK_ONLY。正式不得沿用記憶體去重。

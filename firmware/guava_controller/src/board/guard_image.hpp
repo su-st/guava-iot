@@ -51,10 +51,12 @@ public:
 #ifdef ARDUINO_ARCH_ESP32
 // 未授權初始化時不建立空白保護。無資料、版本錯誤或讀寫失敗交由 Monitor 鎖定。
 class NvsBackend {
+    const char* space;
 public:
+    explicit NvsBackend(const char* name="guava-guard"):space(name) {}
     bool readImage(Image& image) {
         nvs_handle_t handle{};
-        if (nvs_open("guava-guard",NVS_READONLY,&handle)!=ESP_OK) return false;
+        if (nvs_open(space,NVS_READONLY,&handle)!=ESP_OK) return false;
         size_t bytes=sizeof image;
         auto result=nvs_get_blob(handle,"guard-v1",image.data(),&bytes);
         nvs_close(handle);
@@ -62,7 +64,7 @@ public:
     }
     bool writeImage(const Image& image) {
         nvs_handle_t handle{};
-        if (nvs_open("guava-guard",NVS_READWRITE,&handle)!=ESP_OK) return false;
+        if (nvs_open(space,NVS_READWRITE,&handle)!=ESP_OK) return false;
         bool ok=nvs_set_blob(handle,"guard-v1",image.data(),sizeof image)==ESP_OK &&
                 nvs_commit(handle)==ESP_OK;
         nvs_close(handle);

@@ -13,6 +13,7 @@ using Val=JsonVariantConst;
 struct Identity {
     std::string deviceBoot, hostBoot;
     int ttl, lease;
+    std::string approvedConfig="";
 };
 inline bool ident(const std::string& id) {
     return !id.empty() && id.size()<=80 &&
@@ -120,7 +121,7 @@ inline bool parseSchedule(Obj m,int64_t now,Snapshot& s,const char* token,const 
     if (!shape(m,{"schema_version","device_id","site_id","data_source","boot_id","seq","timestamp","time_valid",
         "kind","schedule_version","timezone","source","updated_at","valid_until","days","config_version",
         "calibration","threshold","lux_model_version"}) || m["timezone"]!="Asia/Taipei" ||
-        m["source"]!="SIMULATION" || !natural(m["schedule_version"]) || !nonempty(m["config_version"]) ||
+        (!measured && m["source"]!="SIMULATION") || !natural(m["schedule_version"]) || !nonempty(m["config_version"]) ||
         (!m["lux_model_version"].isNull() && !nonempty(m["lux_model_version"]))) return false;
     s={};
     s.version=m["schedule_version"].as<int64_t>();
@@ -141,6 +142,14 @@ inline bool parseSchedule(Obj m,int64_t now,Snapshot& s,const char* token,const 
         if (!delta(d["rise_diff_min"],a.field.rise-a.cwa.rise) ||
             !delta(d["set_diff_min"],a.field.set-a.cwa.set)) return false;
     }
+    if (measured) {
+        bool field=false,official=false;
+        for (const auto& day:s.days) {
+            field|=day.field.set!=0;
+            official|=day.cwa.set!=0;
+        }
+        if ((!field && !official) || m["source"]!=(field?(official?"FIELD+CWA":"FIELD"):"CWA")) return false;
+    }
     auto t=m["threshold"].as<Obj>();
     std::string cfg=m["config_version"].as<const char*>();
     if (!shape(t,{"unit","direction","on_below","off_above","valid_min","valid_max","version"}) ||
@@ -148,6 +157,8 @@ inline bool parseSchedule(Obj m,int64_t now,Snapshot& s,const char* token,const 
         (t["direction"]!="BRIGHTER_LOW" && t["direction"]!="BRIGHTER_HIGH")) return false;
     for (auto k:{"valid_min","on_below","off_above","valid_max"})
         if (!natural(t[k]) || t[k].as<int64_t>()>16777216) return false;
+    if (measured && (t["direction"]!="BRIGHTER_LOW" || t["valid_max"].as<int>()>4095 ||
+        !strncasecmp(cfg.c_str(),"sim-",4) || !strncasecmp(cfg.c_str(),"replay-",7))) return false;
     auto& z=s.settings;
     z.minimum=t["valid_min"]; z.maximum=t["valid_max"]; z.low=t["on_below"]; z.high=t["off_above"];
     z.inverted=t["direction"]=="BRIGHTER_LOW";
@@ -202,8 +213,11 @@ inline bool decode(Kind k,const char* data,int size,int retain,const Identity& c
     if (deserializeJson(doc,data,size,DeserializationOption::NestingLimit(6)) || doc.overflowed()) return false;
     auto m=doc.as<Obj>();
     if (m["schema_version"]!="1.1" || m["device_id"]!="esp01" || m["site_id"]!="sim-site" ||
-        m["data_source"]!="simulation" || m["boot_id"]!=cfg.hostBoot.c_str() || !natural(m["seq"]) ||
+        m["data_source"]!=sourceName || m["boot_id"]!=cfg.hostBoot.c_str() || !natural(m["seq"]) ||
         !m["time_valid"].is<bool>() || !m["time_valid"].as<bool>() || !stamp(m["timestamp"])) return false;
+    if (measured && (cfg.deviceBoot==cfg.hostBoot || cfg.deviceBoot=="sim-01" ||
+        cfg.hostBoot=="host-1" || cfg.deviceBoot=="host-1" || cfg.hostBoot=="sim-01" ||
+        (!cmd && (!ident(cfg.approvedConfig) || m["config_version"]!=cfg.approvedConfig.c_str())))) return false;
     if (!cmd) return m["kind"]=="schedule" && parseSchedule(m,now,s,syntax.offsetStart,data+size);
     if (!shape(m,{"schema_version","device_id","site_id","data_source","boot_id","seq","timestamp","time_valid",
         "kind","target_boot_id","command_id","command_seq","operation","expires_at","lease_until"}) ||

@@ -99,7 +99,7 @@ class Session {
     }
     void base(JsonDocument& j,Kind kind,int64_t now) {
         j["kind"]=std::strrchr(route(kind).topic,'/')+1;
-        j["schema_version"]="1.1"; j["data_source"]="simulation";
+        j["schema_version"]="1.1"; j["data_source"]=sourceName;
         j["site_id"]="sim-site"; j["device_id"]="esp01";
         j["boot_id"]=cfg.deviceBoot; j["seq"]=++seq;
         j["time_valid"]=bool(now);
@@ -163,7 +163,7 @@ class Session {
         else j["soil_relative_pct"]=nullptr;
         j["lux_estimate_valid"]=false;
         j["lamp_sensor_role"]="LAMP_FEEDBACK"; j["ambient_aux_valid"]=false;
-        j["firmware_version"]="board-mock-v2.1";
+        j["firmware_version"]=measured?"board-bench-v2.1":"board-mock-v2.1";
     }
 public:
     unsigned dropped=0,invalid=0;
@@ -282,7 +282,7 @@ public:
             if (lamp && !actionId.empty()) j["command_id"]=actionId;
             else j["command_id"]=nullptr;
             j["action"]=lamp?t.type:"OBSERVE"; j["decision_reason"]=t.reason;
-            j["basis"]=app.decision().normal_source; j["limitations"]="MOCK_ADC_ONLY";
+            j["basis"]=app.decision().normal_source; j["limitations"]=measured?"BENCH_ADC_ONLY":"MOCK_ADC_ONLY";
             j["notification_status"]="UNSENT";
             post(Kind::Event,j);
         }

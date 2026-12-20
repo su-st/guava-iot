@@ -1,4 +1,4 @@
-"""v1.1 接收端參考實作。只有 simulation/replay 入口，無輸出驅動。"""
+"""v1.1 接收端，依可信環境選擇路由，沒有輸出驅動。"""
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import json
@@ -32,6 +32,11 @@ def schedule(m, now):
     require(m["source"] == "SIMULATION" if m["data_source"] == "simulation"
             else m["source"] != "SIMULATION", "source")
     dates = [date.fromisoformat(d["date"]) for d in m["days"]]
+    if m["data_source"] == "measured":
+        sources = [name for key,name in (("calc_valid","FIELD"),("cwa_valid","CWA"))
+                   if any(d[key] for d in m["days"])]
+        require(m["source"] == "+".join(sources) and
+                not m["config_version"].lower().startswith(("sim-", "replay-")), "source")
     require(all(b-a == timedelta(days=1) for a,b in zip(dates,dates[1:])), "gap")
     require(dates[1] == updated.date() and dates[0] <= now.date() <= dates[-1], "coverage")
     for d in m["days"]:
@@ -62,13 +67,23 @@ class Receiver:
         self.version = -1
 
     def topic(self, kind):
+        if self.cfg["data_source"] == "measured":
+            require(self.cfg["device_id"] == "esp01" and kind in LIMITS, "route")
+            return f"guava/esp01/{kind}"
         prefix = {"simulation":"sim", "replay":"replay"}[self.cfg["data_source"]]
         return f"guava/{prefix}/{self.cfg['device_id']}/{kind}"
 
-    def accept(self, raw, topic, now, retained=False):
+    def accept(self, raw, topic, now, retained=None):
         cfg = self.cfg
         kind = topic.split("/")[-1]
         require(kind in LIMITS and len(raw) <= LIMITS[kind], "size")
+        if cfg["data_source"] == "measured":
+            boots = (cfg.get("device_boot"), cfg.get("host_boot"))
+            require(all(isinstance(v,str) and v.strip() and v not in
+                        (SIM["device_boot"], SIM["host_boot"]) for v in boots)
+                    and boots[0] != boots[1], "boot_file")
+            if kind in ("event","command"):
+                require(retained is False, "retained")
         m = json.loads(raw.decode("utf8"))
         VALIDATOR.validate(m)
         encode(m)  # 排除非有限數值

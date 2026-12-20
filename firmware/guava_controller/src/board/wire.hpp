@@ -16,17 +16,46 @@ struct Backoff {
 };
 enum class Kind { Command, Schedule, Status, Event, Ack, Telemetry };
 struct Route { const char* topic; int qos; bool retain; unsigned limit; };
+#if defined(GUAVA_MEASURED) && defined(GUAVA_MOCK_ONLY)
+#error "Measured and mock builds must be separate"
+#endif
+#ifdef GUAVA_MEASURED
+#define GUAVA_PREFIX "guava/esp01/"
+constexpr bool measured=true;
+#else
+#define GUAVA_PREFIX "guava/sim/esp01/"
+constexpr bool measured=false;
+#endif
+constexpr const char* sourceName=measured?"measured":"simulation";
+// 僅允許 C 私網聯測站的數字 IPv4 與專用埠，不接受 URL 內的帳密或路徑。
+inline bool benchBroker(const char* uri) {
+    if (!uri || std::strncmp(uri,"mqtt://",7)) return false;
+    const char* p=uri+7;
+    int a[4]{};
+    for (int i=0;i<4;i++) {
+        if (i && *p++!='.') return false;
+        const char* start=p;
+        while (*p>='0' && *p<='9') {
+            if (p-start>=3 || (p!=start && *start=='0')) return false;
+            a[i]=a[i]*10+*p++-'0';
+        }
+        if (p==start || a[i]>255) return false;
+    }
+    return !std::strcmp(p,":1884") && (a[0]==10 || (a[0]==192 && a[1]==168) ||
+           (a[0]==172 && a[1]>=16 && a[1]<=31));
+}
 constexpr Route route(Kind k) {
     switch (k) {
-        case Kind::Command: return {"guava/sim/esp01/command",1,false,1024};
-        case Kind::Schedule: return {"guava/sim/esp01/schedule",1,true,4096};
-        case Kind::Status: return {"guava/sim/esp01/status",1,true,1024};
-        case Kind::Event: return {"guava/sim/esp01/event",1,false,4096};
-        case Kind::Ack: return {"guava/sim/esp01/ack",1,false,1024};
-        case Kind::Telemetry: return {"guava/sim/esp01/telemetry",0,false,2048};
+        case Kind::Command: return {GUAVA_PREFIX "command",1,false,1024};
+        case Kind::Schedule: return {GUAVA_PREFIX "schedule",1,true,4096};
+        case Kind::Status: return {GUAVA_PREFIX "status",1,true,1024};
+        case Kind::Event: return {GUAVA_PREFIX "event",1,false,4096};
+        case Kind::Ack: return {GUAVA_PREFIX "ack",1,false,1024};
+        case Kind::Telemetry: return {GUAVA_PREFIX "telemetry",0,false,2048};
     }
     return {nullptr,-1,false,0};
 }
+#undef GUAVA_PREFIX
 constexpr int bufferBytes=4608;
 static_assert(bufferBytes>=4096+71);
 

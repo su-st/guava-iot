@@ -11,6 +11,7 @@ struct Lab {
     const char *ssid,*pass,*ntp,*broker,*clientId;
     Identity identity;
     ClockPolicy clock;
+    const char *user=nullptr,*password=nullptr;
 };
 
 // MQTT 回呼在 SDK 工作執行緒內，只組包及排隊。控制端不在回呼中存檔或致動。
@@ -104,6 +105,10 @@ class Network {
         if (!options(config,lastWill.data(),lastWill.size())) return false;
         config.uri=lab->broker;
         config.client_id=lab->clientId;
+        if (measured) {
+            config.username=lab->user;
+            config.password=lab->password;
+        }
         client=esp_mqtt_client_init(&config);
         if (!client) return false;
         if (esp_mqtt_client_register_event(client,MQTT_EVENT_ANY,dispatch,this)!=ESP_OK ||
@@ -127,6 +132,13 @@ public:
             !*settings.ntp || !settings.clientId || !*settings.clientId || !settings.broker ||
             std::strncmp(settings.broker,"mqtt://",7) || std::strchr(settings.broker,'@') ||
             !ident(settings.identity.hostBoot) || offline.empty()) return false;
+        if (measured) {
+            auto& id=settings.identity;
+            if (!settings.user || !*settings.user || !settings.password || !*settings.password ||
+                !*settings.pass || !ident(id.deviceBoot) || id.hostBoot==id.deviceBoot ||
+                id.hostBoot=="host-1" || id.hostBoot=="sim-01" || id.hostBoot=="test-host" ||
+                !benchBroker(settings.broker)) return false;
+        }
         lastWill=std::move(offline);
         incoming=xQueueCreate(4,sizeof(Message*));
         outgoing=xQueueCreate(8,sizeof(Message*));
