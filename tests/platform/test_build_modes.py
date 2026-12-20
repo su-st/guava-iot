@@ -23,8 +23,7 @@ def node(flows, nid):
 
 class Guards(unittest.TestCase):
     def test_rejected_combinations(self):
-        for args in (["--source", "measured", "--boot-file", "b.json"],
-                     ["--source", "measured", "--topic-root", "guava/esp01/"],
+        for args in (["--source", "measured", "--topic-root", "guava/esp01/"],
                      ["--source", "measured", "--boot-file", "b.json", "--topic-root", "guava/sim/esp01/"],
                      ["--source", "measured", "--boot-file", "b.json", "--topic-root", "guava/esp01/", "--clock", "sim"],
                      ["--source", "measured", "--boot-file", "b.json", "--topic-root", "guava/esp01/",
@@ -37,7 +36,7 @@ class Guards(unittest.TestCase):
 
 class Measured(unittest.TestCase):
     def test_measured_site(self):
-        p, f = build("--source", "measured", "--boot-file", "b.json", "--topic-root", "guava/esp01/")
+        p, f = build("--source", "measured", "--boot-file", "b.json")   # 組內決定實測 topic 預設 guava/esp01/
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(node(f, "c100000000000002")["topic"], "guava/esp01/#")
         self.assertTrue(node(f, "c300000000000000")["disabled"])  # C 模擬裝置停用

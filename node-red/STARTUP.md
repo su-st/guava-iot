@@ -119,9 +119,9 @@ CSV 欄位：device, boot, kind, seq, occurred（裝置時間）, received（平
 
 判定規則：ACK、裝置動作、燈旁光學確認分開顯示；已受理不會 30 秒變逾時，180 秒內沒有同命令確認事件或 ACK 之後新鮮一致的回饋才判「未確認」。較舊 seq、已結束命令的 ACK 只歸檔。
 
-## 6.2 讓區網內的 ESP32 連 Broker（**需組長同意後才做**）
+## 6.2 讓區網內的 ESP32 連 Broker（組長 2026-12-20 同意，限本次聯測）
 
-AGENTS.md 禁止調防火牆與自行部署；以下設定要等 su-st 同意例外才套用，聯測結束即關閉。不改 Mosquitto 服務（1883 照舊只聽本機），另開一個程序：
+AGENTS.md 禁止調防火牆與自行部署；su-st 同意本次例外：只限我們能管理的私人區網，不開公用網路或網際網路、不做正式部署，聯測結束即關閉。不改 Mosquitto 服務（1883 照舊只聽本機），另開一個程序：
 
 - 本機監聽器 `127.0.0.1:1884`：給 Node-RED 聯測站，免帳密，外部連不到。
 - 區網監聽器 `<本機區網 IP>:1884`：給 ESP32，關閉匿名、要帳號密碼，帳號只能讀寫自己的 topic。
@@ -129,7 +129,7 @@ AGENTS.md 禁止調防火牆與自行部署；以下設定要等 su-st 同意例
 1. 建帳號密碼與權限檔，放在 `config/`（整個資料夾除範本外都被 git 忽略）。密碼私下傳給 D，不要貼到群組或 GitHub：
    ```powershell
    & "C:\Program Files\mosquitto\mosquitto_passwd.exe" -c config\mosquitto-joint.passwd esp32
-   "user esp32`ntopic readwrite guava/sim/esp01/#" | Set-Content -Encoding ascii config\mosquitto-joint.acl
+   "user esp32`ntopic readwrite guava/sim/esp01/#`ntopic readwrite guava/esp01/#" | Set-Content -Encoding ascii config\mosquitto-joint.acl
    ```
 2. `config\mosquitto-joint.conf`（`<本機區網 IP>` 用 `ipconfig` 查；不要用 0.0.0.0）：
    ```text
@@ -146,22 +146,33 @@ AGENTS.md 禁止調防火牆與自行部署；以下設定要等 su-st 同意例
    ```powershell
    & "C:\Program Files\mosquitto\mosquitto.exe" -c config\mosquitto-joint.conf -v
    ```
-4. 防火牆：同意後只對「私人」網路設定檔開放 TCP 1884 入站，聯測結束刪除規則。公用 Wi-Fi（校園網路多半是）不要開。
-5. 給 D 的連線資訊：主機 `<本機區網 IP>`、Port `1884`、帳號 `esp32`、密碼另傳、topic 根 `guava/sim/esp01/`、MQTT 3.1.1。
+4. 防火牆：**用位址限定，不要只選「私人」設定檔**。Windows 的「私人」常包含 VPN（Radmin、Tailscale 等），只選設定檔會把 1884 開給 VPN 上的陌生人；反過來自家路由器也可能被歸為「公用」。先確認這個區網是我們能管理的（自家或組員的路由器，不是校園／公用 Wi-Fi），再以系統管理員執行：
+   ```powershell
+   New-NetFirewallRule -DisplayName "guava-joint-mqtt-1884" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1884 `
+     -LocalAddress <本機區網 IP> -RemoteAddress LocalSubnet -Program "C:\Program Files\mosquitto\mosquitto.exe"
+   ```
+   聯測結束：關掉第 3 步的視窗，再刪規則並確認已無監聽：
+   ```powershell
+   Remove-NetFirewallRule -DisplayName "guava-joint-mqtt-1884"
+   netstat -ano | findstr ":1884"
+   ```
+5. 給 D 的連線資訊：主機 `<本機區網 IP>`、Port `1884`、帳號 `esp32`、密碼另傳、MQTT 3.1.1；topic 根：軟體聯測 `guava/sim/esp01/`，實測 `guava/esp01/`。
 
 驗證過（以 127.0.0.2 代替區網 IP，未對外開放）：匿名與錯誤密碼都被拒；ESP32 帳號發到其他 topic 會被丟棄；網頁開燈 → 命令 → ACK → 燈旁光學確認 → 成功（`evidence/C/d1222/10_聯測站帳密連線_開燈成功.png`）。
 
-## 6.3 實測模式（等 D 的契約定義 measured topic）
+## 6.3 實測模式（等 D 在契約補上 measured）
 
-正式實測要標 `data_source: measured`，資料另存 `data/measured/`（git 忽略），不與模擬混用：
+2026-12-20 組內決定：模擬 `guava/sim/esp01/`、重播 `guava/replay/esp01/`、實測 `guava/esp01/`，實測標 `data_source: measured`，維持 MQTT v1.1 欄位。資料另存 `data/measured/`（git 忽略），不與模擬混用：
 
 ```powershell
 .\.venv\Scripts\python.exe node-red/ui/make_site.py --name measured --ui-port 1882 --broker-port 1884 --title 實測
-.\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-measured/flows.json --source measured --topic-root <D 定的 topic 根，例如 guava/esp01/> --boot-file data/measured/boot.json
+.\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-measured/flows.json --source measured --boot-file data/measured/boot.json
 ```
 
 - 實測模式強制停用 C 模擬裝置、資料庫預設 `data/measured/platform.sqlite`；資料庫放錯資料夾、用 `guava/sim/`、缺 boot 設定都會直接拒絕建置。
-- 目前契約 v1.1 的 `Receiver.topic()` 只定義 simulation 與 replay，入庫程式啟動會回報 `source_unsupported` 並拒收全部訊息（不自行補 topic、不放寬驗證）。D 更新契約後不用改平台程式。
+- 實測 topic 預設 `guava/esp01/`，不用再指定 `--topic-root`。
+- 資料庫建立時就鎖定來源：實測庫只收 `measured`、模擬庫只收 `simulation`；拿模擬庫跑實測（或反過來）入庫程式會拒絕啟動。
+- D 補齊契約前，`Receiver.topic()` 只定義 simulation 與 replay，入庫程式啟動會回報 `source_unsupported` 並拒收全部訊息（不自行補 topic、不放寬驗證）。D 推送 `d/board` 後用新版契約重跑測試，平台程式不用改。
 
 ## 6.4 備案：模擬展示
 

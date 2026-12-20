@@ -12,8 +12,8 @@
 用法：build_ui.py [目標 JSON，預設 node-red/platform.json] [--db 查詢的 SQLite，預設 platform.sqlite]
                [--boot-file 可信 boot 設定] [--no-sim-device]
                [--source simulation|measured] [--topic-root guava/sim/esp01/]
-- --source measured：資料庫預設 data/measured/platform.sqlite、強制停用模擬裝置、需 --boot-file 與 --topic-root；
-  命令與訂閱改用指定的 topic 根（docs/mqtt-v1.md 預定正式為 guava/esp01/）。實測 topic 由 D 的契約決定，這裡不預設。
+- --source measured：資料庫預設 data/measured/platform.sqlite、強制停用模擬裝置、需 --boot-file；
+  命令與訂閱預設 guava/esp01/（2026-12-20 組內決定：模擬 guava/sim/esp01/、重播 guava/replay/esp01/、實測 guava/esp01/）。
 """
 import argparse, json, re
 from pathlib import Path
@@ -26,16 +26,16 @@ _ap.add_argument("--clock", choices=("real", "sim"), default="real",
                  help="入庫判斷時效用的時鐘；sim 用 simulation.json 固定時間，只給測試站重播 B 的固定日期排程")
 _ap.add_argument("--no-sim-device", action="store_true", help="停用 C 模擬 ESP32 分頁（與 D runner 聯測時一次只開一個裝置）")
 _ap.add_argument("--source", choices=("simulation", "measured"), default="simulation", help="資料來源；模擬與實測分開保存")
-_ap.add_argument("--topic-root", help="訂閱與命令的 topic 根；simulation 預設 guava/sim/esp01/，measured 必填（依 D 契約）")
+_ap.add_argument("--topic-root", help="訂閱與命令的 topic 根；預設 simulation → guava/sim/esp01/，measured → guava/esp01/")
 ARGS = _ap.parse_args()
 MEASURED = ARGS.source == "measured"
 if MEASURED:
-    if not (ARGS.boot_file and ARGS.topic_root):
-        _ap.error("--source measured 需要 --boot-file 與 --topic-root")
+    if not ARGS.boot_file:
+        _ap.error("--source measured 需要 --boot-file")
     if ARGS.clock != "real":
         _ap.error("--source measured 只能用 --clock real")
     ARGS.no_sim_device = True   # 實測不可混入 C 模擬裝置
-ROOT = ARGS.topic_root or "guava/sim/esp01/"
+ROOT = ARGS.topic_root or ("guava/esp01/" if MEASURED else "guava/sim/esp01/")
 if not re.fullmatch(r"guava/([a-z0-9]+/)?esp01/", ROOT):
     _ap.error("--topic-root 格式為 guava/esp01/ 或 guava/<英數小寫>/esp01/（結尾要有 /）")
 if MEASURED and ROOT.startswith(("guava/sim/", "guava/replay/")):

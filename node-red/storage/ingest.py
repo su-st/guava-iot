@@ -38,11 +38,20 @@ COLUMNS = {
 }
 
 
-def connect(path):
+def connect(path, source="simulation"):
+    """開資料庫並建表。messages 的 CHECK 鎖定單一來源：模擬庫只收 simulation、實測庫只收 measured；
+    既有資料庫的來源與要求不符時拋 ValueError("db_source")，不混存。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    lock = "json_extract(body,'$.data_source') IS '%s'"
+    text = SCHEMA.read_text("utf8")
+    assert text.count(lock % "simulation") == 1
     db = sqlite3.connect(path)
-    db.executescript(SCHEMA.read_text("utf8"))
+    db.executescript(text.replace(lock % "simulation", lock % source))
+    sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='messages'").fetchone()[0]
+    if (lock % source) not in sql:
+        db.close()
+        raise ValueError("db_source")
     for table, cols in COLUMNS.items():
         have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
         for name, typ in cols:
@@ -225,7 +234,10 @@ def main(argv=None):
         ap.error(f"--db {args.db} 不屬於 {args.source} 資料夾")
     base = {**SIM, "data_source": args.source}
     supported = topic_ok(base)
-    db = connect(args.db)
+    try:
+        db = connect(args.db, args.source)
+    except ValueError:
+        ap.error(f"--db {args.db} 已是其他來源的資料庫，不可混存 {args.source}")
     source = BootSource(args.boot_file, base) if args.boot_file else None
     receiver = Receiver(base)
     if args.clock == "sim":

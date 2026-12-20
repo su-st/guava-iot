@@ -1,11 +1,22 @@
 """實測模式隔離：--source measured 的參數檢查、資料夾分開、契約未定義 measured topic 時全部拒收。"""
 import base64, json, os, subprocess, sys, tempfile, unittest, importlib.util
 from pathlib import Path
-from contracts.v1.validate import BASE, SIM, encode, load
+from unittest import mock
+from contracts.v1.validate import BASE, SIM, Receiver, encode, load, time
 
 spec = importlib.util.spec_from_file_location("ingest", "node-red/storage/ingest.py")
 ingest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ingest)
+
+MEASURED = {**SIM, "data_source": "measured"}
+CONTRACT_HAS_MEASURED = ingest.topic_ok(MEASURED)
+# 2026-12-20 組內決定的實測 topic；D 在契約補上前，測試用這個對應模擬「補好之後」的契約
+DECIDED = {"simulation": "sim", "replay": "replay"}
+
+
+def decided_topic(self, kind):
+    root = "guava/esp01" if self.cfg["data_source"] == "measured" else f"guava/{DECIDED[self.cfg['data_source']]}/esp01"
+    return f"{root}/{kind}"
 
 
 def run(args, lines=()):
@@ -29,8 +40,8 @@ class Separated(unittest.TestCase):
 
     def test_contract_topic_support(self):
         self.assertTrue(ingest.topic_ok(SIM))
-        # 契約 v1.1 Receiver.topic 只定義 simulation、replay
-        self.assertFalse(ingest.topic_ok({**SIM, "data_source": "measured"}))
+        if CONTRACT_HAS_MEASURED:  # D 補上 measured 後，須符合組內決定
+            self.assertEqual(Receiver(MEASURED).topic("status"), "guava/esp01/status")
 
 
 class Args(unittest.TestCase):
@@ -57,6 +68,7 @@ class Args(unittest.TestCase):
 
 
 class MeasuredUnsupported(unittest.TestCase):
+    @unittest.skipIf(CONTRACT_HAS_MEASURED, "契約已定義 measured topic")
     def test_all_rejected_until_contract_defines_topic(self):
         with tempfile.TemporaryDirectory() as d:
             boot = Path(d) / "boot.json"
@@ -82,6 +94,58 @@ class MeasuredUnsupported(unittest.TestCase):
             outs = [json.loads(x) for x in p.stdout.splitlines()]
             self.assertEqual(outs[0]["control"], "boot")
             self.assertTrue(outs[1]["ok"] and outs[1]["stored"], outs[1])
+
+
+class DbLock(unittest.TestCase):
+    def test_db_locked_to_one_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            sim, meas = Path(d) / "s.sqlite", Path(d) / "m.sqlite"
+            ingest.connect(sim).close()
+            ingest.connect(meas, "measured").close()
+            with self.assertRaises(ValueError):
+                ingest.connect(sim, "measured")
+            with self.assertRaises(ValueError):
+                ingest.connect(meas)
+            db = ingest.connect(meas, "measured")
+            t = load(BASE / "examples/valid/telemetry.json")   # data_source simulation
+            import sqlite3
+            with self.assertRaises(sqlite3.IntegrityError), db:
+                db.execute("INSERT INTO messages(device,boot,kind,seq,body) VALUES('esp01','b','telemetry',1,?)",
+                           (json.dumps(t),))
+            db.close()
+
+
+class MeasuredReady(unittest.TestCase):
+    """C 端已就緒：契約提供 guava/esp01/ 後，實測訊息入庫、模擬 topic 或標記被拒。"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = ingest.connect(Path(self.tmp.name) / "data" / "measured" / "p.sqlite", "measured")
+        self.patch = None if CONTRACT_HAS_MEASURED else mock.patch.object(Receiver, "topic", decided_topic)
+        if self.patch:
+            self.patch.start()
+        self.r = Receiver(MEASURED)
+
+    def tearDown(self):
+        if self.patch:
+            self.patch.stop()
+        self.db.close()
+        self.tmp.cleanup()
+
+    def send(self, topic, m):
+        raw = encode(m)
+        line = json.dumps({"topic": topic, "b64": base64.b64encode(raw).decode(), "retained": False})
+        return ingest.handle(self.db, self.r, line, time(SIM["now"]))
+
+    def test_measured_stored_sim_rejected(self):
+        t = load(BASE / "examples/valid/telemetry.json")
+        sim_label = self.send("guava/esp01/telemetry", t)                      # 標 simulation 卻走實測 topic
+        self.assertFalse(sim_label["ok"], sim_label)
+        t_meas = {**t, "data_source": "measured"}
+        self.assertFalse(self.send("guava/sim/esp01/telemetry", t_meas)["ok"])  # 實測標記走模擬 topic
+        out = self.send("guava/esp01/telemetry", t_meas)
+        self.assertTrue(out["ok"] and out["stored"], out)
+        rows = self.db.execute("SELECT kind, json_extract(body,'$.data_source') FROM messages").fetchall()
+        self.assertEqual(rows, [("telemetry", "measured")])
 
 
 if __name__ == "__main__":
