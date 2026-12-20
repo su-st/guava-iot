@@ -11,18 +11,39 @@
 - 不動 MQTT 契約
 用法：build_ui.py [目標 JSON，預設 node-red/platform.json] [--db 查詢的 SQLite，預設 platform.sqlite]
                [--boot-file 可信 boot 設定] [--no-sim-device]
+               [--source simulation|measured] [--topic-root guava/sim/esp01/]
+- --source measured：資料庫預設 data/measured/platform.sqlite、強制停用模擬裝置、需 --boot-file 與 --topic-root；
+  命令與訂閱改用指定的 topic 根（docs/mqtt-v1.md 預定正式為 guava/esp01/）。實測 topic 由 D 的契約決定，這裡不預設。
 """
-import argparse, json
+import argparse, json, re
 from pathlib import Path
 
 _ap = argparse.ArgumentParser()
 _ap.add_argument("target", nargs="?", default=str(Path(__file__).resolve().parent.parent / "platform.json"))
-_ap.add_argument("--db", default="data/simulated/output/platform.sqlite")
+_ap.add_argument("--db", help="SQLite 路徑；預設 simulation → data/simulated/output/platform.sqlite，measured → data/measured/platform.sqlite")
 _ap.add_argument("--boot-file", help="可信 boot 設定檔（JSON：device_boot、host_boot）；省略時沿用 simulation.json 固定 boot")
 _ap.add_argument("--clock", choices=("real", "sim"), default="real",
                  help="入庫判斷時效用的時鐘；sim 用 simulation.json 固定時間，只給測試站重播 B 的固定日期排程")
 _ap.add_argument("--no-sim-device", action="store_true", help="停用 C 模擬 ESP32 分頁（與 D runner 聯測時一次只開一個裝置）")
+_ap.add_argument("--source", choices=("simulation", "measured"), default="simulation", help="資料來源；模擬與實測分開保存")
+_ap.add_argument("--topic-root", help="訂閱與命令的 topic 根；simulation 預設 guava/sim/esp01/，measured 必填（依 D 契約）")
 ARGS = _ap.parse_args()
+MEASURED = ARGS.source == "measured"
+if MEASURED:
+    if not (ARGS.boot_file and ARGS.topic_root):
+        _ap.error("--source measured 需要 --boot-file 與 --topic-root")
+    if ARGS.clock != "real":
+        _ap.error("--source measured 只能用 --clock real")
+    ARGS.no_sim_device = True   # 實測不可混入 C 模擬裝置
+ROOT = ARGS.topic_root or "guava/sim/esp01/"
+if not re.fullmatch(r"guava/([a-z0-9]+/)?esp01/", ROOT):
+    _ap.error("--topic-root 格式為 guava/esp01/ 或 guava/<英數小寫>/esp01/（結尾要有 /）")
+if MEASURED and ROOT.startswith(("guava/sim/", "guava/replay/")):
+    _ap.error("measured 不可使用模擬或重播的 topic")
+ARGS.db = ARGS.db or ("data/measured/platform.sqlite" if MEASURED else "data/simulated/output/platform.sqlite")
+_db = Path(ARGS.db).as_posix().lower()
+if ("/simulated/" in "/" + _db) == MEASURED or ("/measured/" in "/" + _db) != MEASURED:
+    _ap.error("--db 必須放在對應來源的資料夾：simulation → data/simulated/，measured → data/measured/")
 LAB = Path(ARGS.target)
 flows = json.loads(LAB.read_text(encoding="utf8"))
 def i2(n): return "c2%014d" % n
@@ -48,15 +69,16 @@ context.set('seq', seq);
 const id = 'c-' + seq;
 if (!boot || !host) return [null, { topic: 'ui/command', payload: { command_id: id, operation: op, stage: 'NO_DEVICE', target_boot: boot || null } }];
 const cmd = {
-    schema_version: '1.1', device_id: 'esp01', site_id: 'sim-site', data_source: 'simulation',
+    schema_version: '1.1', device_id: 'esp01', site_id: 'sim-site', data_source: '__SOURCE__',
     boot_id: host, seq: seq, timestamp: iso(ms), time_valid: true, target_boot_id: boot,
     command_id: id, command_seq: seq, operation: op, expires_at: iso(ms + 30000),
     lease_until: op === 'AUTO' ? null : iso(ms + 600000), kind: 'command'
 };
 return [
-    { topic: 'guava/sim/esp01/command', payload: JSON.stringify(cmd), qos: 1, retain: false },
+    { topic: '__ROOT__command', payload: JSON.stringify(cmd), qos: 1, retain: false },
     { topic: 'ui/command', payload: { command_id: id, operation: op, stage: 'SENT', target_boot: boot } }
 ];"""
+MKCMD = MKCMD.replace("__SOURCE__", ARGS.source).replace("__ROOT__", ROOT)
 MQTT_IN, DAEMON = "c100000000000002", "c100000000000004"
 
 # ---------------------------------------------------------------- 全站樣式
@@ -166,7 +188,9 @@ export default {
 TOP = r"""<template>
  <div class="gx">
   <div class="note" v-if="sim" style="margin-bottom:10px"><v-icon icon="mdi-flask-outline" size="18"/>
-   <span><b>模擬資料，非實測。</b>目前沒有連接實體裝置，數值由 C 的模擬裝置產生。</span></div>
+   <span><b>模擬資料，非實測。</b>__SIM_NOTE__</span></div>
+  <div class="note" v-else-if="measured" style="margin-bottom:10px"><v-icon icon="mdi-access-point" size="18"/>
+   <span><b>實測資料。</b>來自實體裝置，另存實測資料庫，不與模擬資料混用。</span></div>
   <div class="bar">
    <div v-for="t in tiles" :key="t.k" class="tile" :class="t.cls" role="status" :aria-label="t.k + '：' + t.v">
     <div class="k">{{ t.k }}</div>
@@ -185,6 +209,7 @@ export default {
   p() { return (this.msg && this.msg.payload) || {} },
   t() { return this.p.telemetry || null },
   sim() { return !!this.t && this.t.data_source === 'simulation' },
+  measured() { return !!this.t && this.t.data_source === 'measured' },
   sec() { return this.p.received ? Math.max(0, Math.round((this.now - this.p.received) / 1000)) : null },
   tiles() {
    const t = this.t, c = this.p.ctl || {}, st = this.p.status
@@ -842,7 +867,7 @@ export default {
     else if (/running/.test(s)) s = '執行中'; else if (/stopped/.test(s)) s = '已停止'; else if (/error/.test(s)) s = '錯誤'
     return { c, s: s || '未知', d: name + '・' + (x.inferred ? '依最近寫入推斷，' + this.ago(x.t) : this.ago(x.t) + '更新') }
    }
-   const mq = node(n.mqtt, 'MQTT 訂閱 guava/sim/esp01/#')
+   const mq = node(n.mqtt, 'MQTT 訂閱 __ROOT__#')
    const ing = node(n.ingest, '驗證與寫入 SQLite（ingest.py）')
    let dev
    if (!st && !t) dev = { c: 'unknown', s: '尚無資料', d: '尚未收到 status 或 telemetry' }
@@ -1093,7 +1118,15 @@ for n in flows:
     if n["id"] == STATE_ID: n.update(func=STATE, outputs=1, wires=[[t[0] for t in TEMPLATES]])
     if n["id"] == WRAP_ID: n["func"] = WRAP
     if n["id"] == DAEMON:
-        n["args"] = "node-red/storage/ingest.py --clock " + ARGS.clock + " --db " + ARGS.db + (" --boot-file " + ARGS.boot_file if ARGS.boot_file else "")
+        n["args"] = ("node-red/storage/ingest.py --clock " + ARGS.clock + " --db " + ARGS.db
+                     + (" --boot-file " + ARGS.boot_file if ARGS.boot_file else "")
+                     + (" --source measured" if MEASURED else ""))
+    if n["id"] == MQTT_IN:
+        n.update(topic=ROOT + "#", name=("訂閱實測裝置 " if MEASURED else "訂閱模擬裝置 ") + ROOT + "#")
+    if n["id"] == TAB1 and (MEASURED or ROOT != "guava/sim/esp01/"):
+        n["info"] = ("實測" if MEASURED else "模擬") + f" topic {ROOT}# → 契約驗證 → SQLite {ARGS.db}。Node-RED 只連本機 Broker。"
+    if n["id"] == "c100000000000001" and MEASURED:
+        n["name"] = "本機 Broker（實測）"
     if n["id"] == CMD_ID: n.update(func=MKCMD, wires=[[PUB_ID], [STATE_ID]])
     if n["id"] == "c300000000000000": n["disabled"] = bool(ARGS.no_sim_device)
     if n["id"] == "c300000000000000" and ARGS.no_sim_device: n["info"] = "與 D runner 聯測時停用，一次只啟動一個裝置"
@@ -1107,6 +1140,10 @@ for pid, name, path, icon, order in PAGES:
 for gid, page, name, width, order, title in GROUPS:
     flows.append({"id": gid, "type": "ui-group", "name": name, "page": page, "width": str(width), "height": "1", "order": order,
                   "showTitle": title, "className": "", "visible": "true", "disabled": "false", "groupType": "default"})
+SIM_NOTE = ("資料標記為 simulation，來自聯測裝置（C 模擬裝置已停用），不能當實測結果。" if ARGS.no_sim_device
+            else "目前沒有連接實體裝置，數值由 C 的模擬裝置產生。")
+TEMPLATES = [(tid, gid, name, fmt.replace("__ROOT__", ROOT).replace("__SIM_NOTE__", SIM_NOTE), wires)
+             for tid, gid, name, fmt, wires in TEMPLATES]
 for k, (tid, gid, name, fmt, wires) in enumerate(TEMPLATES):
     flows.append({"id": tid, "type": "ui-template", "z": TAB2, "group": gid, "page": "", "ui": "", "name": name,
                   "order": 1, "width": "0", "height": "0", "head": "", "format": fmt, "storeOutMessages": True,

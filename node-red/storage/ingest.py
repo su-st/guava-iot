@@ -11,7 +11,9 @@
   event 與 command 僅接受明確 false；status 可保留，入庫時標記，供平台區分歷史快照與新鮮狀態。
 - Receiver 先在副本上驗證，資料庫提交成功才換上副本；衝突、拒收、超界都不會推進修訂或命令序號。
 - 裝置與主機 boot 只從可信設定檔（--boot-file）讀取，檔案變動即換代並重建 Receiver，不從來訊認領。
-- 僅支援 simulation，正式 topic 與實測資料不在此版範圍。無網路連線。
+- --source measured 給實測：必須搭配 --boot-file，資料庫不可放在 data/simulated 底下（反之亦然）。
+  契約 Receiver 尚未定義 measured 的 topic 時，啟動即回報 source_unsupported 並拒收全部訊息，
+  不自行補 topic、不放寬來源驗證。無網路連線。
 """
 import argparse, base64, copy, json, sqlite3, sys
 from datetime import datetime, timedelta, timezone
@@ -53,8 +55,8 @@ def connect(path):
 class BootSource:
     """可信 boot 設定檔：{"device_boot": str, "host_boot": str}。修改時間變動即重新載入。"""
 
-    def __init__(self, path):
-        self.path, self.stamp, self.current = Path(path), None, None
+    def __init__(self, path, base=SIM):
+        self.path, self.stamp, self.current, self.base = Path(path), None, None, base
 
     def receiver(self):
         """回傳 (Receiver, 是否剛換代)。檔案內容不合法時拋 ValueError。"""
@@ -68,12 +70,30 @@ class BootSource:
         if not (isinstance(cfg, dict) and all(isinstance(cfg.get(k), str) and cfg[k]
                                               for k in ("device_boot", "host_boot"))):
             raise ValueError("boot_file")
-        new = {**SIM, "device_boot": cfg["device_boot"], "host_boot": cfg["host_boot"]}
+        new = {**self.base, "device_boot": cfg["device_boot"], "host_boot": cfg["host_boot"]}
         if self.current and all(self.current.cfg[k] == new[k] for k in ("device_boot", "host_boot")):
             self.stamp = stamp  # 只是重存檔，內容相同不換代
             return self.current, False
         self.stamp, self.current = stamp, Receiver(new)
         return self.current, True
+
+
+def topic_ok(cfg):
+    """契約 Receiver 能否為此來源產生 topic（v1.1 只定義 simulation、replay）。"""
+    try:
+        Receiver(cfg).topic("status")
+    except KeyError:
+        return False
+    return True
+
+
+def separated(db):
+    """資料庫所在資料夾對應的來源：data/simulated → simulation，data/measured → measured，其他 → None。"""
+    parts = [x.lower() for x in Path(db).resolve().parts]
+    for name, src in (("simulated", "simulation"), ("measured", "measured")):
+        if any(a == "data" and b == name for a, b in zip(parts, parts[1:])):
+            return src
+    return None
 
 
 def boot_line(receiver):
@@ -196,10 +216,18 @@ def main(argv=None):
     ap.add_argument("--clock", choices=("sim", "real"), default="sim",
                     help="sim：config/simulation.json 固定時間（測試）；real：本機時鐘（Node-RED 即時展示）")
     ap.add_argument("--boot-file", help="可信 boot 設定檔；省略時用 config/simulation.json 的固定 boot")
+    ap.add_argument("--source", choices=("simulation", "measured"), default="simulation",
+                    help="資料來源；measured 須搭配 --boot-file 與 --clock real，資料庫與模擬分開")
     args = ap.parse_args(argv)
+    if args.source == "measured" and not (args.boot_file and args.clock == "real"):
+        ap.error("--source measured 需要 --boot-file 與 --clock real")
+    if separated(args.db) not in (None, args.source):
+        ap.error(f"--db {args.db} 不屬於 {args.source} 資料夾")
+    base = {**SIM, "data_source": args.source}
+    supported = topic_ok(base)
     db = connect(args.db)
-    source = BootSource(args.boot_file) if args.boot_file else None
-    receiver = Receiver()
+    source = BootSource(args.boot_file, base) if args.boot_file else None
+    receiver = Receiver(base)
     if args.clock == "sim":
         clock = lambda: time(SIM["now"])
     else:  # 命令期限與排程有效期以收到當下的本機時間判斷，固定 +08:00
@@ -221,17 +249,19 @@ def main(argv=None):
             emit(boot_line(receiver))
         return True
 
-    usable = refresh()
+    if not supported:  # 契約還沒有這個來源的 topic：不推測，全部拒收
+        emit({"ok": False, "reason": "source_unsupported", "source": args.source})
+    usable = supported and refresh()
     if not source:
         emit(boot_line(receiver))
     stdin = open(sys.stdin.fileno(), encoding="utf8", closefd=False)
     for line in stdin:
         if not line.strip():
             continue
-        if source:
+        if source and supported:
             usable = refresh()
         if not usable and '"notify"' not in line:
-            emit({"ok": False, "reason": "boot_file"})
+            emit({"ok": False, "reason": "boot_file" if supported else "source_unsupported"})
             continue
         emit(handle(db, receiver, line, clock()))
     db.close()

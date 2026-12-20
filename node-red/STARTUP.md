@@ -97,22 +97,75 @@ CSV 欄位：device, boot, kind, seq, occurred（裝置時間）, received（平
 
 ## 6.1 與 D runner 聯測（D_to_C_1222）
 
-一次只開一個裝置：停用 C 模擬 ESP32，boot 只從可信設定檔讀取，載入 D 新版通知子流程。仍只用 `guava/sim/esp01/`、隔離資料庫、模擬通知。
+一次只開一個裝置：停用 C 模擬 ESP32，boot 只從可信設定檔讀取，載入 D 新版通知子流程。仍只用 `guava/sim/esp01/`、隔離資料庫、模擬通知。聯測站跟第 2 節的模擬展示是兩個獨立站台，互不影響。
 
 1. 與 D 約定這次的裝置 boot、主機 boot，寫進本機設定檔（git 已忽略，不要提交）：
    ```powershell
    '{"device_boot": "<D 給的裝置 boot>", "host_boot": "<約定的主機 boot>"}' | Set-Content -Encoding utf8 data/simulated/output/boot-lab.json
    ```
-2. 用 D 的 `build.cjs` 組出新版流程（子流程 ID 保留 `a124000000000003`），再做測試站：
+2. 組出聯測站（網頁 1881、Broker 1884；1880／1883 保留給模擬展示，工具會拒用）：
    ```powershell
    .\.venv\Scripts\python.exe node-red/merge.py --d-build ../guava-iot-d-review/node-red/notify/build.cjs --boot <裝置 boot> --out .venv/joint.json
-   .\.venv\Scripts\python.exe .venv/nr-lab/make_lab.py .venv/joint.json
-   .\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-lab/flows.json --db data/simulated/output/joint.sqlite --boot-file data/simulated/output/boot-lab.json --no-sim-device
+   .\.venv\Scripts\python.exe node-red/ui/make_site.py --name joint --ui-port 1881 --broker-port 1884 --title 聯測 --src .venv/joint.json
+   .\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-joint/flows.json --db data/simulated/output/joint.sqlite --boot-file data/simulated/output/boot-lab.json --no-sim-device
    ```
-3. 啟動隔離 Broker（1884）與測試站（1881），開 http://127.0.0.1:1881/dashboard 。
-4. D 重開裝置（換代）時：改 `boot-lab.json`，入庫程式收到下一筆訊息就換代（清即時狀態、舊命令作廢、舊開機 ACK 拒收）。通知子流程的 boot 是建置時帶入，需重做第 2 步並重啟測試站。
+   不用 D 新版子流程時，第一行省略、第二行拿掉 `--src`。
+3. 啟動 Broker（本機測試用 `mosquitto -p 1884`；ESP32 要連時用第 6.2 節設定）與聯測站，開 http://127.0.0.1:1881/dashboard ：
+   ```powershell
+   node .venv\nr\node_modules\node-red\red.js --userDir .venv\nr-joint --settings .venv\nr-joint\settings.js
+   ```
+   總覽會顯示「資料標記為 simulation，來自聯測裝置（C 模擬裝置已停用），不能當實測結果」。
+4. D 重開裝置（換代）時：改 `boot-lab.json`，入庫程式收到下一筆訊息就換代（清即時狀態、舊命令作廢、舊開機 ACK 拒收）。通知子流程的 boot 是建置時帶入，需重做第 2 步並重啟聯測站。
 
 判定規則：ACK、裝置動作、燈旁光學確認分開顯示；已受理不會 30 秒變逾時，180 秒內沒有同命令確認事件或 ACK 之後新鮮一致的回饋才判「未確認」。較舊 seq、已結束命令的 ACK 只歸檔。
+
+## 6.2 讓區網內的 ESP32 連 Broker（**需組長同意後才做**）
+
+AGENTS.md 禁止調防火牆與自行部署；以下設定要等 su-st 同意例外才套用，聯測結束即關閉。不改 Mosquitto 服務（1883 照舊只聽本機），另開一個程序：
+
+- 本機監聽器 `127.0.0.1:1884`：給 Node-RED 聯測站，免帳密，外部連不到。
+- 區網監聽器 `<本機區網 IP>:1884`：給 ESP32，關閉匿名、要帳號密碼，帳號只能讀寫自己的 topic。
+
+1. 建帳號密碼與權限檔，放在 `config/`（整個資料夾除範本外都被 git 忽略）。密碼私下傳給 D，不要貼到群組或 GitHub：
+   ```powershell
+   & "C:\Program Files\mosquitto\mosquitto_passwd.exe" -c config\mosquitto-joint.passwd esp32
+   "user esp32`ntopic readwrite guava/sim/esp01/#" | Set-Content -Encoding ascii config\mosquitto-joint.acl
+   ```
+2. `config\mosquitto-joint.conf`（`<本機區網 IP>` 用 `ipconfig` 查；不要用 0.0.0.0）：
+   ```text
+   per_listener_settings true
+   listener 1884 127.0.0.1
+   allow_anonymous true
+   listener 1884 <本機區網 IP>
+   allow_anonymous false
+   password_file config/mosquitto-joint.passwd
+   acl_file config/mosquitto-joint.acl
+   persistence false
+   ```
+3. 在專案根目錄啟動，關閉視窗即停止：
+   ```powershell
+   & "C:\Program Files\mosquitto\mosquitto.exe" -c config\mosquitto-joint.conf -v
+   ```
+4. 防火牆：同意後只對「私人」網路設定檔開放 TCP 1884 入站，聯測結束刪除規則。公用 Wi-Fi（校園網路多半是）不要開。
+5. 給 D 的連線資訊：主機 `<本機區網 IP>`、Port `1884`、帳號 `esp32`、密碼另傳、topic 根 `guava/sim/esp01/`、MQTT 3.1.1。
+
+驗證過（以 127.0.0.2 代替區網 IP，未對外開放）：匿名與錯誤密碼都被拒；ESP32 帳號發到其他 topic 會被丟棄；網頁開燈 → 命令 → ACK → 燈旁光學確認 → 成功（`evidence/C/d1222/10_聯測站帳密連線_開燈成功.png`）。
+
+## 6.3 實測模式（等 D 的契約定義 measured topic）
+
+正式實測要標 `data_source: measured`，資料另存 `data/measured/`（git 忽略），不與模擬混用：
+
+```powershell
+.\.venv\Scripts\python.exe node-red/ui/make_site.py --name measured --ui-port 1882 --broker-port 1884 --title 實測
+.\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-measured/flows.json --source measured --topic-root <D 定的 topic 根，例如 guava/esp01/> --boot-file data/measured/boot.json
+```
+
+- 實測模式強制停用 C 模擬裝置、資料庫預設 `data/measured/platform.sqlite`；資料庫放錯資料夾、用 `guava/sim/`、缺 boot 設定都會直接拒絕建置。
+- 目前契約 v1.1 的 `Receiver.topic()` 只定義 simulation 與 replay，入庫程式啟動會回報 `source_unsupported` 並拒收全部訊息（不自行補 topic、不放寬驗證）。D 更新契約後不用改平台程式。
+
+## 6.4 備案：模擬展示
+
+聯測或實測不順時，關掉聯測站，照第 2 節執行 `.\node-red\start.ps1`（1880／1883、C 模擬裝置、`data/simulated/output/platform.sqlite`）。聯測工具不會改 `node-red/flows.json`、`start.ps1` 或它的資料庫。
 
 ## 7. 常見問題
 
@@ -128,9 +181,9 @@ CSV 欄位：device, boot, kind, seq, occurred（裝置時間）, received（平
 
 ## 8. 注意事項
 
-- 不要把 Broker 改成對外（0.0.0.0）或開防火牆；不要填入真實 LINE、氣象署金鑰。
+- 不要把 Broker 改成對外（0.0.0.0）或開防火牆；區網聯測只照第 6.2 節、經組長同意後做。不要填入真實 LINE、氣象署金鑰。
 - 不要上傳 `data/simulated/output`、資料庫、CSV 或截圖到 GitHub（`.gitignore` 已排除）。
 - 模擬裝置只會回「成功」，逾時、拒絕、離線等異常畫面要等實機或之後的情境模擬才會出現。
-- 實機或 D runner 接上後要停用「C 模擬裝置」分頁（第 6.1 節 `--no-sim-device`），正式主題 `guava/esp01/` 目前尚未開通（見 [docs/mqtt-v1.md](../docs/mqtt-v1.md)）。
+- 實機或 D runner 接上後要停用「C 模擬裝置」分頁（第 6.1 節 `--no-sim-device`）。正式主題 `guava/esp01/` 目前尚未開通（見 [docs/mqtt-v1.md](../docs/mqtt-v1.md)），實測模式見第 6.3 節。
 
 改流程或畫面的方法見 [node-red/README.md](README.md)。
