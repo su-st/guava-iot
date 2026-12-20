@@ -1,14 +1,19 @@
 """C 平台 MQTT 入庫程序：由 Node-RED daemon 節點常駐啟動，經標準輸入輸出逐行交換 JSON。
 
-輸入一行：{"topic": str, "b64": 原始 bytes 的 base64, "retained": bool}
-輸出一行：{"ok": true, "stored": bool, "kind", "device", "seq", ...} 或 {"ok": false, "reason": str, ...}
+輸入一行：
+- MQTT 訊息：{"topic": str, "b64": 原始 bytes 的 base64, "retained": true|false|缺省}
+- 通知結果：{"notify": D 子流程輸出的 payload}（只由 Node-RED 內部節點送入）
+輸出一行：{"ok": true, "stored": bool, "retained": true|false|null, "kind", ...}
+         或 {"ok": false, "reason": str, ...}；可信 boot 載入或換代時輸出 {"ok": true, "control": "boot", ...}
 
-- 驗證一律交給 contracts.v1.validate.Receiver（D 的契約），本檔不重寫規則。
-- 同一程序保留 Receiver 狀態（命令序號、事件修訂、排程版本），重啟後由資料庫唯一鍵擋重複。
-- 每筆入庫為單一交易；拒收封包另記 rejects 表，不進 messages，不往下游送。
+- 驗證交給 contracts.v1.validate.Receiver（D 的契約），本檔不改契約，只在入庫前補 C 的隔離條件。
+- 實收 retain 旗標只接受布林；缺省或型別錯誤記為 null（未知），不當成 false。
+  event 與 command 僅接受明確 false；status 可保留，入庫時標記，供平台區分歷史快照與新鮮狀態。
+- Receiver 先在副本上驗證，資料庫提交成功才換上副本；衝突、拒收、超界都不會推進修訂或命令序號。
+- 裝置與主機 boot 只從可信設定檔（--boot-file）讀取，檔案變動即換代並重建 Receiver，不從來訊認領。
 - 僅支援 simulation，正式 topic 與實測資料不在此版範圍。無網路連線。
 """
-import argparse, base64, json, sqlite3, sys
+import argparse, base64, copy, json, sqlite3, sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 # daemon 節點無法設定 PYTHONPATH，自行加入專案根目錄以載入 contracts
@@ -20,6 +25,15 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 DEFAULT_DB = Path("data/simulated/output/platform.sqlite")
 TPE = timezone(timedelta(hours=8))
 RAW_KEEP = 8192  # 拒收原文最多保留的 bytes，避免異常大包塞爆資料庫
+INT64_MAX = 2 ** 63 - 1
+LIVE_ONLY = ("event", "command")  # 這兩種只接受明確 retain=false
+# 舊資料庫補欄位（CREATE TABLE IF NOT EXISTS 不會改既有表）
+COLUMNS = {
+    "messages": [("retained", "INTEGER")],
+    "notifications": [("outcome", "TEXT"), ("level", "TEXT"), ("mqtt_phase", "TEXT"), ("revision", "INTEGER"),
+                      ("event_type", "TEXT"), ("command_id", "TEXT"), ("created_ms", "INTEGER"),
+                      ("attempts", "TEXT"), ("text", "TEXT"), ("updated", "TEXT")],
+}
 
 
 def connect(path):
@@ -27,24 +41,79 @@ def connect(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
     db.executescript(SCHEMA.read_text("utf8"))
+    for table, cols in COLUMNS.items():
+        have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+        for name, typ in cols:
+            if name not in have:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+    db.commit()
     return db
 
 
-def reject(db, topic, raw, reason):
+class BootSource:
+    """可信 boot 設定檔：{"device_boot": str, "host_boot": str}。修改時間變動即重新載入。"""
+
+    def __init__(self, path):
+        self.path, self.stamp, self.current = Path(path), None, None
+
+    def receiver(self):
+        """回傳 (Receiver, 是否剛換代)。檔案內容不合法時拋 ValueError。"""
+        stamp = self.path.stat().st_mtime_ns
+        if self.current and stamp == self.stamp:
+            return self.current, False
+        try:
+            cfg = json.loads(self.path.read_text("utf8"))
+        except (OSError, ValueError) as e:
+            raise ValueError("boot_file") from e
+        if not (isinstance(cfg, dict) and all(isinstance(cfg.get(k), str) and cfg[k]
+                                              for k in ("device_boot", "host_boot"))):
+            raise ValueError("boot_file")
+        new = {**SIM, "device_boot": cfg["device_boot"], "host_boot": cfg["host_boot"]}
+        if self.current and all(self.current.cfg[k] == new[k] for k in ("device_boot", "host_boot")):
+            self.stamp = stamp  # 只是重存檔，內容相同不換代
+            return self.current, False
+        self.stamp, self.current = stamp, Receiver(new)
+        return self.current, True
+
+
+def boot_line(receiver):
+    return {"ok": True, "control": "boot", "device_boot": receiver.cfg["device_boot"],
+            "host_boot": receiver.cfg["host_boot"]}
+
+
+def reject(db, topic, raw, reason, retained=None):
     with db:
         db.execute("INSERT INTO rejects(topic,size,reason,raw_b64) VALUES(?,?,?,?)",
                    (topic, len(raw), reason, base64.b64encode(raw[:RAW_KEEP]).decode()))
-    return {"ok": False, "topic": topic, "size": len(raw), "reason": reason}
+    return {"ok": False, "topic": topic, "size": len(raw), "reason": reason, "retained": retained}
+
+
+def check(m):
+    """C 入庫前的補充隔離（契約 Receiver 未擋）：燈具確認必須與命令及光學回饋一致。"""
+    if m["kind"] == "event" and m["event_type"] in ("LAMP_ON", "LAMP_OFF") and m["phase"] == "CONFIRMED":
+        target = "ON" if m["event_type"] == "LAMP_ON" else "OFF"
+        if m["lamp_feedback"] != target or m["lamp_command"] != target:
+            raise ValueError("feedback")
+    for k in ("seq", "command_seq", "revision", "schedule_version"):
+        if isinstance(m.get(k), int) and m[k] > INT64_MAX:
+            raise ValueError("seq_range")
 
 
 def handle(db, receiver, line, now):
     """處理一行輸入，回傳要輸出的結果 dict。任何錯誤都轉成 ok=false，不讓程序結束。"""
     try:
         env = json.loads(line)
+        if isinstance(env, dict) and "notify" in env:
+            return notify(db, env["notify"])
         topic, raw = str(env["topic"]), base64.b64decode(env["b64"], validate=True)
-        retained = bool(env.get("retained", False))
     except (ValueError, KeyError, TypeError) as e:
         return {"ok": False, "reason": "envelope", "detail": type(e).__name__}
+    flag = env.get("retained")
+    retained = flag if isinstance(flag, bool) else None
+    kind = topic.split("/")[-1]
+    # event／command 的保留包或未知旗標一律先隔離，不占事件鍵、不推進命令序號
+    if kind in LIVE_ONLY and retained is not False:
+        return reject(db, topic, raw, "retained", retained)
     # QoS 1 重送或重啟重放：完全相同的原文已入庫就直接視為已存。
     # Receiver 會記住事件修訂與命令 ID，若再交給它，同一封包會被誤判成 revision/duplicate。
     try:
@@ -53,36 +122,72 @@ def handle(db, receiver, line, now):
         known = None
     if known:
         m = json.loads(known[0])
-        if topic == receiver.topic(m["kind"]):
-            return result(topic, m, stored=False)
+        if topic == receiver.topic(m["kind"]) and m["boot_id"] in (receiver.cfg["device_boot"], receiver.cfg["host_boot"]):
+            return result(topic, m, False, retained)
+    trial = copy.deepcopy(receiver)  # 提交成功才換上，失敗時原 Receiver 不動
     try:
-        m = receiver.accept(raw, topic, now, retained)
+        m = trial.accept(raw, topic, now, retained is not False)
+        check(m)
     except ValidationError as e:
-        return reject(db, topic, raw, "schema:" + "/".join(map(str, e.absolute_path)))
+        return reject(db, topic, raw, "schema:" + "/".join(map(str, e.absolute_path)), retained)
     except (ValueError, KeyError, TypeError) as e:
         reason = str(e) if isinstance(e, ValueError) and str(e).isidentifier() else type(e).__name__
-        return reject(db, topic, raw, reason)
+        return reject(db, topic, raw, reason, retained)
     body = raw.decode("utf8")
     try:
         with db:
-            db.execute("INSERT INTO messages(device,boot,kind,seq,occurred,body) VALUES(?,?,?,?,?,?)",
-                       (m["device_id"], m["boot_id"], m["kind"], m["seq"], m["timestamp"], body))
-        stored = True
+            db.execute("INSERT INTO messages(device,boot,kind,seq,occurred,body,retained) VALUES(?,?,?,?,?,?,?)",
+                       (m["device_id"], m["boot_id"], m["kind"], m["seq"], m["timestamp"], body,
+                        None if retained is None else int(retained)))
+    except OverflowError:
+        return reject(db, topic, raw, "seq_range", retained)
     except sqlite3.IntegrityError:
         # 同內容重送（QoS 1 或重啟後重放）視為已存；同鍵不同內容是衝突，要拒收記錄
         if not db.execute("SELECT 1 FROM messages WHERE body=?", (body,)).fetchone():
-            return reject(db, topic, raw, "conflict")
-        stored = False
-    return result(topic, m, stored)
+            return reject(db, topic, raw, "conflict", retained)
+        return result(topic, m, False, retained)
+    receiver.__dict__.update(trial.__dict__)
+    return result(topic, m, True, retained)
 
 
-def result(topic, m, stored):
-    out = {"ok": True, "stored": stored, "topic": topic, "kind": m["kind"],
-           "device": m["device_id"], "seq": m["seq"], "message": m}
+def result(topic, m, stored, retained):
+    out = {"ok": True, "stored": stored, "retained": retained, "topic": topic, "kind": m["kind"],
+           "device": m["device_id"], "boot": m["boot_id"], "seq": m["seq"], "message": m}
     for k in ("event_id", "revision", "command_id"):
         if k in m:
             out[k] = m[k]
     return out
+
+
+def notify(db, p):
+    """D 通知子流程的結果入庫。以 retry_key 為準更新同一筆，保留原事件 ID、分級、重試次數與最終結果。"""
+    if not isinstance(p, dict):
+        return {"ok": False, "reason": "notify"}
+    if "retry_key" not in p and isinstance(p.get("key"), str):  # 舊版子流程只回 key
+        try:
+            _, event_id, phase, alias = json.loads(p["key"])
+            p = {**p, "event_id": event_id, "phase": phase, "recipient_alias": alias, "retry_key": p["key"]}
+        except (ValueError, TypeError):
+            return {"ok": False, "reason": "notify"}
+    need = ("event_id", "phase", "status", "retry_key")
+    if not all(isinstance(p.get(k), str) and p[k] for k in need):
+        return {"ok": False, "reason": "notify"}
+    row = dict(event_id=p["event_id"], phase=p["phase"], recipient_alias=p.get("recipient_alias") or "mock",
+               status=p["status"], retry_key=p["retry_key"], outcome=p.get("outcome"), level=p.get("level"),
+               mqtt_phase=p.get("mqtt_phase"), revision=p.get("revision"), event_type=p.get("event_type"),
+               command_id=p.get("command_id"), created_ms=p.get("created"),
+               attempts=json.dumps(p.get("attempts") or [], ensure_ascii=False), text=p.get("text"),
+               updated=datetime.now(TPE).replace(microsecond=0).isoformat())
+    cols = ",".join(row)
+    sets = ",".join(f"{k}=excluded.{k}" for k in row if k not in ("event_id", "phase", "recipient_alias"))
+    try:
+        with db:
+            db.execute(f"INSERT INTO notifications({cols}) VALUES({','.join('?' * len(row))}) "
+                       f"ON CONFLICT(event_id,phase,recipient_alias) DO UPDATE SET {sets}", tuple(row.values()))
+    except sqlite3.IntegrityError:
+        return {"ok": False, "reason": "notify_conflict", "event_id": row["event_id"]}
+    return {"ok": True, "control": "notify", "event_id": row["event_id"], "phase": row["phase"],
+            "outcome": row["outcome"], "retry_key": row["retry_key"], "status": row["status"]}
 
 
 def main(argv=None):
@@ -90,19 +195,45 @@ def main(argv=None):
     ap.add_argument("--db", default=str(DEFAULT_DB))
     ap.add_argument("--clock", choices=("sim", "real"), default="sim",
                     help="sim：config/simulation.json 固定時間（測試）；real：本機時鐘（Node-RED 即時展示）")
+    ap.add_argument("--boot-file", help="可信 boot 設定檔；省略時用 config/simulation.json 的固定 boot")
     args = ap.parse_args(argv)
-    db, receiver = connect(args.db), Receiver()
+    db = connect(args.db)
+    source = BootSource(args.boot_file) if args.boot_file else None
+    receiver = Receiver()
     if args.clock == "sim":
         clock = lambda: time(SIM["now"])
     else:  # 命令期限與排程有效期以收到當下的本機時間判斷，固定 +08:00
         clock = lambda: datetime.now(TPE).replace(microsecond=0)
     # Windows 預設 cp950 與 \r\n；固定 UTF-8 與 \n，Node-RED 才能正確逐行切分
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    emit = lambda o: (sys.stdout.write(json.dumps(o, ensure_ascii=False) + "\n"), sys.stdout.flush())
+
+    def refresh():
+        nonlocal receiver
+        if not source:
+            return True
+        try:
+            receiver, changed = source.receiver()
+        except (OSError, ValueError):
+            emit({"ok": False, "reason": "boot_file"})  # 設定不可用：不收任何訊息，避免沿用舊 boot
+            return False
+        if changed:
+            emit(boot_line(receiver))
+        return True
+
+    usable = refresh()
+    if not source:
+        emit(boot_line(receiver))
     stdin = open(sys.stdin.fileno(), encoding="utf8", closefd=False)
     for line in stdin:
-        if line.strip():
-            sys.stdout.write(json.dumps(handle(db, receiver, line, clock()), ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+        if not line.strip():
+            continue
+        if source:
+            usable = refresh()
+        if not usable and '"notify"' not in line:
+            emit({"ok": False, "reason": "boot_file"})
+            continue
+        emit(handle(db, receiver, line, clock()))
     db.close()
 
 

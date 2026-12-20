@@ -96,6 +96,7 @@ class Ingest(unittest.TestCase):
                            encoding="utf8", timeout=60, env={**__import__("os").environ, "PYTHONPATH": "."})
         self.assertEqual(p.returncode, 0, p.stderr)
         outs = [json.loads(x) for x in p.stdout.splitlines()]
+        self.assertEqual(outs.pop(0)["control"], "boot")  # 啟動時先宣告目前採用的 boot
         self.assertEqual(len(outs), 7)
         self.assertEqual([o["ok"] for o in outs].count(True), 6)
         c = sqlite3.connect(db)
