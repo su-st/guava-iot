@@ -19,6 +19,8 @@ _ap = argparse.ArgumentParser()
 _ap.add_argument("target", nargs="?", default=str(Path(__file__).resolve().parent.parent / "platform.json"))
 _ap.add_argument("--db", default="data/simulated/output/platform.sqlite")
 _ap.add_argument("--boot-file", help="可信 boot 設定檔（JSON：device_boot、host_boot）；省略時沿用 simulation.json 固定 boot")
+_ap.add_argument("--clock", choices=("real", "sim"), default="real",
+                 help="入庫判斷時效用的時鐘；sim 用 simulation.json 固定時間，只給測試站重播 B 的固定日期排程")
 _ap.add_argument("--no-sim-device", action="store_true", help="停用 C 模擬 ESP32 分頁（與 D runner 聯測時一次只開一個裝置）")
 ARGS = _ap.parse_args()
 LAB = Path(ARGS.target)
@@ -751,10 +753,10 @@ SCHED = r"""<template>
    <div class="note" v-if="s.data_source === 'simulation'" style="margin:10px 0"><v-icon icon="mdi-flask-outline" size="18"/><span>這份排程是模擬資料。</span></div>
    <div class="sub">三日日出日落</div>
    <div class="scroll"><table class="t">
-    <thead><tr><th>日期</th><th>計算日出</th><th>計算日落</th><th>氣象署日出</th><th>氣象署日落</th><th>日落差（分）</th><th>有效性</th></tr></thead>
+    <thead><tr><th>日期</th><th>田區計算日出</th><th>田區計算日落</th><th>氣象署日出</th><th>氣象署日落</th><th>日出差（分）</th><th>日落差（分）</th><th>有效性</th></tr></thead>
     <tbody><tr v-for="d in s.days" :key="d.date">
      <td class="num">{{ d.date }}</td><td class="num">{{ hm(d.calc_sunrise) }}</td><td class="num">{{ hm(d.calc_sunset) }}</td>
-     <td class="num">{{ hm(d.cwa_sunrise) }}</td><td class="num">{{ hm(d.cwa_sunset) }}</td><td class="num">{{ d.set_diff_min ?? '—' }}</td>
+     <td class="num">{{ hm(d.cwa_sunrise) }}</td><td class="num">{{ hm(d.cwa_sunset) }}</td><td class="num">{{ d.rise_diff_min ?? '—' }}</td><td class="num">{{ d.set_diff_min ?? '—' }}</td>
      <td><span class="chip" :class="d.calc_valid && d.cwa_valid ? 's-ok' : 's-warn'">{{ d.calc_valid && d.cwa_valid ? '兩者有效' : (d.calc_valid ? '僅計算值' : (d.cwa_valid ? '僅氣象署' : '皆無效')) }}</span></td>
     </tr></tbody></table></div>
    <div class="sub">日落校正</div>
@@ -763,15 +765,28 @@ SCHED = r"""<template>
     <div class="kv"><span class="muted">訓練天數</span><b>{{ cal.n }} / 3</b></div>
     <div class="kv"><span class="muted">偏差</span><b>{{ cal.offset_min === null ? '不提供' : cal.offset_min + ' 分' }}</b></div>
     <div class="kv"><span class="muted">預測天黑</span><b class="num">{{ cal.predicted_dark ? hm(cal.predicted_dark) : '不提供' }}</b></div>
+    <div class="kv"><span class="muted">預測可開燈（正常來源）</span><b class="num">{{ cal.predicted_ready ? hm(cal.predicted_ready) : '不提供' }}</b></div>
+    <div class="kv"><span class="muted">S1 候選（未致動）</span><b class="num">{{ cal.s1_ready ? hm(cal.s1_ready) : '不提供' }}</b></div>
     <div class="kv"><span class="muted">校正狀態</span><span class="chip" :class="cal.valid ? 's-ok' : 's-warn'">{{ cal.valid ? '有效' : '未達條件' }}</span></div>
    </div>
+   <div class="muted" style="margin-top:8px">正常來源 {{ src[cal.normal_source] || cal.normal_source || '未提供' }}・校正來源 {{ src[cal.calibration_source] || cal.calibration_source || '未提供' }}・校正版本 {{ cal.cal_version || '未提供' }}・訓練日 {{ (cal.training_dates || []).join('、') || '無' }}</div>
+   <div class="muted">S1 只是獨立候選預估，不直接控制燈具；正式備援仍依 S0。</div>
+   <template v-if="s.threshold">
+    <div class="sub">環境光門檻</div>
+    <div class="head">
+     <div class="kv"><span class="muted">低於此值可開燈</span><b class="num">{{ s.threshold.on_below }} {{ s.threshold.unit }}</b></div>
+     <div class="kv"><span class="muted">高於此值關燈</span><b class="num">{{ s.threshold.off_above }} {{ s.threshold.unit }}</b></div>
+     <div class="kv"><span class="muted">有效範圍</span><b class="num">{{ s.threshold.valid_min }}–{{ s.threshold.valid_max }}</b></div>
+     <div class="kv"><span class="muted">門檻版本</span><b>{{ s.threshold.version }}</b></div>
+    </div>
+   </template>
    <div class="muted" style="margin-top:10px">收到時間 {{ tm(p.scheduleAt) }}・設定版本 {{ s.config_version }}</div>
   </template>
  </div>
 </template>
 <script>
 export default {
- data() { return { now: Date.now(), src: { SIMULATION: '模擬', 'FIELD+CWA': '田區＋氣象署', FIELD: '田區', CWA: '氣象署' } } },
+ data() { return { now: Date.now(), src: { SIMULATION: '模擬', 'FIELD+CWA': '田區＋氣象署', FIELD: '田區計算', CWA: '氣象署', NONE: '無' } } },
  mounted() { this.timer = setInterval(() => { this.now = Date.now() }, 30000) },
  unmounted() { clearInterval(this.timer) },
  computed: {
@@ -1078,7 +1093,7 @@ for n in flows:
     if n["id"] == STATE_ID: n.update(func=STATE, outputs=1, wires=[[t[0] for t in TEMPLATES]])
     if n["id"] == WRAP_ID: n["func"] = WRAP
     if n["id"] == DAEMON:
-        n["args"] = "node-red/storage/ingest.py --clock real --db " + ARGS.db + (" --boot-file " + ARGS.boot_file if ARGS.boot_file else "")
+        n["args"] = "node-red/storage/ingest.py --clock " + ARGS.clock + " --db " + ARGS.db + (" --boot-file " + ARGS.boot_file if ARGS.boot_file else "")
     if n["id"] == CMD_ID: n.update(func=MKCMD, wires=[[PUB_ID], [STATE_ID]])
     if n["id"] == "c300000000000000": n["disabled"] = bool(ARGS.no_sim_device)
     if n["id"] == "c300000000000000" and ARGS.no_sim_device: n["info"] = "與 D runner 聯測時停用，一次只啟動一個裝置"
