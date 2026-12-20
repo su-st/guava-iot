@@ -7,7 +7,8 @@ namespace guava {
 
 // 必須由 A/B/D 核對後注入。預設值不會把未核定資料當作有效控制輸入。
 // 時效由 D policy 提供，ADC 最大值與方向由已核對的板端設定提供。
-enum class LightDirection { Unconfirmed, BrighterHigher, BrighterLower };
+// RawForCore：D 統一轉換方向，A 不再反轉；仍核對 ADC 範圍、時效與健康。
+enum class LightDirection { Unconfirmed, BrighterHigher, BrighterLower, RawForCore };
 struct SensorProfile {
     int adc_max = -1;
     LightDirection ambient_direction = LightDirection::Unconfirmed;
