@@ -158,7 +158,34 @@ AGENTS.md 禁止調防火牆與自行部署；su-st 同意本次例外：只限�
    ```
 5. 給 D 的連線資訊：主機 `<本機區網 IP>`、Port `1884`、帳號 `esp32`、密碼另傳、MQTT 3.1.1；topic 根：軟體聯測 `guava/sim/esp01/`，實測 `guava/esp01/`。
 
-驗證過（以 127.0.0.2 代替區網 IP，未對外開放）：匿名與錯誤密碼都被拒；ESP32 帳號發到其他 topic 會被丟棄；網頁開燈 → 命令 → ACK → 燈旁光學確認 → 成功（`evidence/C/d1222/10_聯測站帳密連線_開燈成功.png`）。
+### 6.2.1 ESP32 不在 C 這邊：經 D 電腦與 Radmin VPN 轉接
+
+ESP32 只能連當地 Wi-Fi，無法加入 Radmin。路徑：ESP32 →（D 端 Wi-Fi）→ D 電腦的 Mosquitto →（Radmin，帳密）→ C 的 1884 → Node-RED。
+
+C 端（照上面 1–3 步，差別如下）：
+- `<本機區網 IP>` 改用 C 的 Radmin IP（`ipconfig` 看「Radmin VPN」介面，26.x.x.x）。
+- 防火牆只放行 D 的 Radmin IP 一個位址（同一 Radmin 網路的其他人連不進來）：
+  ```powershell
+  New-NetFirewallRule -DisplayName "guava-joint-mqtt-1884" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1884 `
+    -LocalAddress <C 的 Radmin IP> -RemoteAddress <D 的 Radmin IP> -Program "C:\Program Files\mosquitto\mosquitto.exe"
+  ```
+
+D 端（D 自己的 Mosquitto 設定檔加一段轉接；密碼由 C 私下給，不進 GitHub）：
+```text
+connection guava-c
+address <C 的 Radmin IP>:1884
+remote_username esp32
+remote_password <C 私下給的密碼>
+remote_clientid guava-bridge-d
+bridge_protocol_version mqttv311
+try_private true
+cleansession true
+topic guava/esp01/# both 1
+topic guava/sim/esp01/# both 1
+```
+ESP32 連 D 電腦的 Mosquitto（D 端區網 IP）。只轉這兩組 topic，其他 topic 不會送到 C。
+
+驗證過（以 127.0.0.2 代替區網／Radmin IP，未對外開放）：匿名與錯誤密碼都被拒；ESP32 帳號發到其他 topic 會被丟棄；網頁開燈 → 命令 → ACK → 燈旁光學確認 → 成功（`evidence/C/d1222/10_聯測站帳密連線_開燈成功.png`）；6.2.1 轉接以兩個本機 Broker 模擬 D／C 兩端：D 端遙測與狀態送達 C、C 的命令回到 D、其他 topic 不轉。
 
 ## 6.3 實測模式（等 D 在契約補上 measured）
 
