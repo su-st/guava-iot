@@ -4,7 +4,7 @@ from contracts.v1.validate import SIM,Receiver,time
 if not __debug__: raise RuntimeError("需要 assert")
 cfg=dict(SIM,data_source="measured",device_boot="test-device",host_boot="test-host")
 rx=Receiver(cfg)
-run=subprocess.run(["wsl.exe","-d","Ubuntu","--",".venv/p44/measured"],capture_output=True,timeout=30)
+run=subprocess.run(["wsl.exe","-d","Ubuntu","--",".venv/board-measured"],capture_output=True,timeout=30)
 if run.returncode: raise RuntimeError(run.stderr)
 messages=[]
 for line in run.stdout.splitlines():

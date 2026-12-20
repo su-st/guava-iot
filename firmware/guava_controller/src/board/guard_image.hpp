@@ -54,6 +54,12 @@ class NvsBackend {
     const char* space;
 public:
     explicit NvsBackend(const char* name="guava-guard"):space(name) {}
+    bool absent() const {
+        nvs_handle_t h{};
+        auto result=nvs_open(space,NVS_READONLY,&h);
+        if(result==ESP_OK) nvs_close(h);
+        return result==ESP_ERR_NVS_NOT_FOUND;
+    }
     bool readImage(Image& image) {
         nvs_handle_t handle{};
         if (nvs_open(space,NVS_READONLY,&handle)!=ESP_OK) return false;
@@ -72,5 +78,24 @@ public:
     }
 };
 using NvsGuard=GuardSlot<NvsBackend>;
+// 防止跨板、跨配置誤用。校驗用途，不替代實體存取管制。
+inline uint64_t binding(uint64_t device,uint64_t profile,bool rgb) {
+    if (!device || !profile) return 0;
+    return checkImage({device,profile,uint64_t(rgb),2,0,0,0});
+}
+// 僅供獨占的離線維護程序。正常開機、網路及按鍵均無此入口。
+struct FirstUse {
+    uint64_t expectedDevice, approvedProfile;
+    bool rgb, isolated, authorized;
+};
+inline bool provisionBlank(uint64_t device,uint64_t profile,bool rgb,const FirstUse& a) {
+    const auto key=binding(device,profile,rgb);
+    if (!key || !a.isolated || !a.authorized || device!=a.expectedDevice ||
+        profile!=a.approvedProfile || rgb!=a.rgb) return false;
+    NvsBackend disk(rgb?"guava-rgb":"guava-read");
+    if (!disk.absent()) return false;
+    NvsGuard guard(disk,key);
+    return guard.saveGuard(checkpoint(State{}));
+}
 #endif
 }

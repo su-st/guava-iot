@@ -29,17 +29,18 @@ int main() {
                  "mqtt://172.32.1.1:1884","mqtt://192.168.1.300:1884","mqtt://010.0.0.1:1884"})
         assert(!benchBroker(s));
     Fake src;
-    struct NoPin final:LampOutput {
-        bool beginOff() override {return false;}
+    struct OffOnly final:LampOutput {
+        bool beginOff() override {return true;}
         bool write(bool) override {return false;}
     } noPin;
     struct Screen final:DisplayOutput {
         int count=0;
         void show(const OledFrame&) override { ++count; }
     } screen;
-    LampDriver lamp(noPin,nullptr);
+    LampDriver lamp(noPin,[]()->int64_t{return 0;});
+    assert(lamp.begin(true));
     HardwareAdapter acq(src,{4095,LightDirection::BrighterLower,3000,6000},{1000,2500},lamp,screen);
-    BenchHardware hw(acq);
+    BenchHardware hw(acq,true); // 已接輸出但無光學確認，仍必須永久鎖定
     assert(!hw.requestLamp(true,1) && hw.tick(0)==Feedback::Unknown);
     Disk disk;
     GuardSlot<Disk> guard(disk,11);

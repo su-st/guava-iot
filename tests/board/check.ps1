@@ -17,7 +17,7 @@ Assert-BoardResult "fixture"
 Assert-BoardResult "ESP32 mock"
 & $py -B tests/board/guards.py
 Assert-BoardResult "safety gates"
-foreach ($test in @("mock","session","recovery","precision")) {
+foreach ($test in @("mock","session","recovery","precision","backlog")) {
     wsl.exe -d Ubuntu -- g++ -std=c++17 -Wall -Wextra -Werror -Icontracts/v1 -Ifirmware/guava_controller -I.venv/board-input -I.venv/board-libs/esp32_mock/ArduinoJson/src "tests/board/$test.cpp" -o ".venv/board-$test"
     Assert-BoardResult "build $test"
 }
@@ -25,6 +25,8 @@ wsl.exe -d Ubuntu -- .venv/board-mock
 Assert-BoardResult "mock"
 wsl.exe -d Ubuntu -- .venv/board-recovery
 Assert-BoardResult "recovery"
+wsl.exe -d Ubuntu -- .venv/board-backlog
+Assert-BoardResult "backlog"
 $sample = @()
 if ($Solar) { $sample += "$Solar/sunset/examples/schedule.simulation.json" }
 & $py -B tests/board/precision.py @sample

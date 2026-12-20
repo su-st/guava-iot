@@ -93,7 +93,9 @@ public:
     Decision update(Input& i, const Policy& policy, const FeedbackPolicy& limits, Emit emit) {
         const bool previous=state_.on;
         const bool bad_limits=limits.timeout_s<=0 || limits.max_age_s<=0;
-        i.feedback_due=overdue(i,limits);
+        // 唯讀站沒有 OFF 光學證據，不能偽造 Off 或解除既有鎖。
+        if (i.no_output) i.frame.feedback=Feedback::Unknown;
+        i.feedback_due=(!i.no_output || previous) && overdue(i,limits);
         const bool match=i.frame.feedback==(previous ? Feedback::On : Feedback::Off);
         i.off_unconfirmed=!previous && !match;
         // 先保存安全變更才交付輸出及事件。寫入失敗即捨棄本輪暫定結果。

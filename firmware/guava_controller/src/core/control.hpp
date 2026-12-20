@@ -23,6 +23,7 @@ struct Input {
     int64_t settings_version=0;
     bool off_unconfirmed=false;
     int64_t mono_ms=-1;
+    bool no_output=false; // 僅用於無致動器的輸入站，強制停控
     int64_t sampleClock() const { return mono_ms<0 ? mono*1000 : mono_ms; }
 };
 struct Policy {

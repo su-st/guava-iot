@@ -5,6 +5,29 @@
 using namespace guava;
 using namespace guava::board;
 int main() {
+    FirstUse approval{77,3,false,true,false};
+    assert(!provisionBlank(77,3,false,approval));
+    approval.authorized=true;
+    assert(!provisionBlank(78,3,false,approval) && !provisionBlank(77,4,false,approval));
+    assert(!provisionBlank(77,3,true,approval));
+    failOpen=true;
+    assert(!provisionBlank(77,3,false,approval));
+    failOpen=false;
+    failCommit=true;
+    assert(!provisionBlank(77,3,false,approval));
+    failCommit=false;
+    assert(provisionBlank(77,3,false,approval));
+    NvsBackend fresh("guava-read");
+    NvsGuard ok(fresh,binding(77,3,false)), foreign(fresh,binding(78,3,false));
+    assert(!Monitor(ok).state().locked && Monitor(foreign).state().locked);
+    State fault{};
+    fault.locked=true;
+    assert(ok.saveGuard(checkpoint(fault)));
+    assert(!provisionBlank(77,3,false,approval) && Monitor(ok).state().locked);
+    persisted["guava-read"].pop_back();
+    assert(!provisionBlank(77,3,false,approval) && Monitor(ok).state().locked);
+    persisted.clear(); // 下一組獨立的記憶體替身
+    std::cout<<"first-use authorization, device binding, no overwrite OK\n";
     NvsBackend io("guava-read"),rgb("guava-rgb");
     NvsGuard guard(io,3),other(rgb,3),wrong(io,4);
     assert(Monitor(guard).state().locked && persisted.empty());

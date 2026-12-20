@@ -37,7 +37,11 @@ int64_t previous=-1,report=-1;
 }
 void setup() {
     Serial.begin(115200);
+    #ifdef GUAVA_LOCAL_STATION
+    const Station* cfg=localStation();
+#else
     const Station* cfg=localStation ? localStation() : nullptr;
+#endif
     if (!cfg) { Serial.println("NO_STATION / OUTPUT DISABLED"); return; }
     static Esp32OledOutput display;
 #ifdef GUAVA_RGB_BENCH
@@ -65,7 +69,10 @@ void setup() {
         Serial.println("INPUT CONFIG BLOCKED"); return;
     }
     if (cfg->oledVerified && !display.begin(true)) Serial.println("OLED UNAVAILABLE");
-    static NvsGuard guard(disk,cfg->profile);
+    static NvsGuard guard(disk,binding(ESP.getEfuseMac(),cfg->profile,attached));
+    GuardRecord initial{};
+    if (!guard.loadGuard(initial)) Serial.println("GUARD_UNINITIALIZED_OR_INVALID");
+    if (!attached) Serial.println("READ_ONLY / NO_ACTUATOR");
     static Runtime<MemoryStore> runtime(hardware,cache,cfg->lab.clock,cfg->night,cfg->policy,cfg->feedback,guard);
     if (!runtime.begin() || !sensors.begin(true)) { Serial.println("START BLOCKED"); return; }
     static Lab lab=cfg->lab;

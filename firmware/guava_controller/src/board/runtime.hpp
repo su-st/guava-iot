@@ -30,9 +30,11 @@ struct MemoryStore final : GuardStore {
     }
 };
 
+inline bool sensingOnly(const Hardware&) { return false; }
 template<class Store>
 class Runtime {
     Hardware& hw;
+    const bool inputOnly;
     Store& store;
     LocalClock clock;
     Planner planner;
@@ -46,15 +48,18 @@ class Runtime {
     SampleFrame samples{};
     Decision result{false,"BLOCKED","NONE",0,0,false};
 public:
-    Runtime(Hardware& h,Store& s,ClockPolicy c,NightPolicy n,Policy p,FeedbackPolicy f)
+    template<class Device>
+    Runtime(Device& h,Store& s,ClockPolicy c,NightPolicy n,Policy p,FeedbackPolicy f)
         : Runtime(h,s,c,n,p,f,s) {}
-    Runtime(Hardware& h,Store& s,ClockPolicy c,NightPolicy n,Policy p,FeedbackPolicy f,GuardStore& guards)
-        : hw(h),store(s),clock(c),planner(n),policy(p),feedback(f),monitor(guards) {}
+    template<class Device>
+    Runtime(Device& h,Store& s,ClockPolicy c,NightPolicy n,Policy p,FeedbackPolicy f,GuardStore& guards)
+        : hw(h),inputOnly(sensingOnly(h)),store(s),clock(c),planner(n),policy(p),feedback(f),monitor(guards) {}
 
     bool begin() {
         if (!id) stopped=!hw.requestLamp(false,++id);
         return !stopped;
     }
+    bool readOnly() const { return inputOnly; }
     bool blocked() const { return stopped || monitor.state().locked; }
     void inhibit() { stopped=true; }
     bool requested() const { return target; }
@@ -81,6 +86,7 @@ public:
         auto safeOff=[&](const char* why) {
             // 驅動拒絕或時間倒退後只重試 OFF，保持故障鎖。
             if (hw.requestLamp(false,++id)) target=false;
+            samples={}; // 停採後不可沿用舊的 VALID 樣本
             hw.render({{},false,target,why});
             return false;
         };
@@ -99,6 +105,7 @@ public:
         if (now && schedule) planner.install(*schedule,now,store);
         // UTC 排程用秒，採集與光學回饋使用同一開機期的完整毫秒。
         i.mono_ms=ms;
+        i.no_output=inputOnly;
         const auto boundary=ms;
         i.frame=hw.poll(boundary);
         i.frame.feedback=hw.tick(boundary);

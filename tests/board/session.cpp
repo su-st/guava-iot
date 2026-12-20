@@ -66,6 +66,12 @@ void beforeSync(const Incoming& scheduleRx,const Incoming& commandRx,Identity cf
             return true;
         }));
     }
+    std::string status;
+    assert(session.tick(19000,0,true,nullptr,[&](Kind k,const std::string& b) {
+        if (k==Kind::Status) status=b;
+        return true;
+    }));
+    assert(status.find("RECONCILE")!=std::string::npos);
     auto fault=seen.find("\"event_type\":\"OFFLINE\"");
     assert(fault!=std::string::npos && seen.find("\"phase\":\"RECOVERED\"")!=std::string::npos);
 }
@@ -92,6 +98,7 @@ void fullLedger(const Incoming& scheduleRx,const std::string& original,Identity 
         if (n==48) assert(hw.requested);
     }
     assert(!hw.requested && app.blocked());
+    assert(app.frame().ambient.health!=Health::Valid && app.frame().lamp.health!=Health::Valid);
 }
 std::string read(const char* file) {
     std::ifstream stream(file);

@@ -10,6 +10,7 @@ class BenchHardware final : public Hardware {
     Feedback last=Feedback::Unknown;
 public:
     explicit BenchHardware(HardwareAdapter& a,bool outputAttached=false):adapter(a),attached(outputAttached) {}
+    friend bool sensingOnly(const BenchHardware& hw) { return !hw.attached; }
     SampleFrame poll(int64_t ms) override {
         auto frame=adapter.poll(ms); // A 已於 poll 中使用本輪 raw、checked 呼叫 LampDriver::tick
         stamp=ms;
