@@ -95,6 +95,25 @@ CSV 欄位：device, boot, kind, seq, occurred（裝置時間）, received（平
 
 資料庫在 `data/simulated/output/platform.sqlite`，重啟平台不會清空。要從乾淨狀態重來：先關平台，再刪除這個檔案（只有模擬資料，不會上傳 GitHub）。
 
+## 6.1 與 D runner 聯測（D_to_C_1222）
+
+一次只開一個裝置：停用 C 模擬 ESP32，boot 只從可信設定檔讀取，載入 D 新版通知子流程。仍只用 `guava/sim/esp01/`、隔離資料庫、模擬通知。
+
+1. 與 D 約定這次的裝置 boot、主機 boot，寫進本機設定檔（git 已忽略，不要提交）：
+   ```powershell
+   '{"device_boot": "<D 給的裝置 boot>", "host_boot": "<約定的主機 boot>"}' | Set-Content -Encoding utf8 data/simulated/output/boot-lab.json
+   ```
+2. 用 D 的 `build.cjs` 組出新版流程（子流程 ID 保留 `a124000000000003`），再做測試站：
+   ```powershell
+   .\.venv\Scripts\python.exe node-red/merge.py --d-build ../guava-iot-d-review/node-red/notify/build.cjs --boot <裝置 boot> --out .venv/joint.json
+   .\.venv\Scripts\python.exe .venv/nr-lab/make_lab.py .venv/joint.json
+   .\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-lab/flows.json --db data/simulated/output/joint.sqlite --boot-file data/simulated/output/boot-lab.json --no-sim-device
+   ```
+3. 啟動隔離 Broker（1884）與測試站（1881），開 http://127.0.0.1:1881/dashboard 。
+4. D 重開裝置（換代）時：改 `boot-lab.json`，入庫程式收到下一筆訊息就換代（清即時狀態、舊命令作廢、舊開機 ACK 拒收）。通知子流程的 boot 是建置時帶入，需重做第 2 步並重啟測試站。
+
+判定規則：ACK、裝置動作、燈旁光學確認分開顯示；已受理不會 30 秒變逾時，180 秒內沒有同命令確認事件或 ACK 之後新鮮一致的回饋才判「未確認」。較舊 seq、已結束命令的 ACK 只歸檔。
+
 ## 7. 常見問題
 
 | 狀況 | 原因與處理 |
@@ -112,6 +131,6 @@ CSV 欄位：device, boot, kind, seq, occurred（裝置時間）, received（平
 - 不要把 Broker 改成對外（0.0.0.0）或開防火牆；不要填入真實 LINE、氣象署金鑰。
 - 不要上傳 `data/simulated/output`、資料庫、CSV 或截圖到 GitHub（`.gitignore` 已排除）。
 - 模擬裝置只會回「成功」，逾時、拒絕、離線等異常畫面要等實機或之後的情境模擬才會出現。
-- 實機接上後要停用「C 模擬裝置」分頁，正式主題 `guava/esp01/` 目前尚未開通（見 [docs/mqtt-v1.md](../docs/mqtt-v1.md)）。
+- 實機或 D runner 接上後要停用「C 模擬裝置」分頁（第 6.1 節 `--no-sim-device`），正式主題 `guava/esp01/` 目前尚未開通（見 [docs/mqtt-v1.md](../docs/mqtt-v1.md)）。
 
 改流程或畫面的方法見 [node-red/README.md](README.md)。
