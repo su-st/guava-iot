@@ -53,7 +53,7 @@ public:
         : Runtime(h,s,c,n,p,f,s) {}
     template<class Device>
     Runtime(Device& h,Store& s,ClockPolicy c,NightPolicy n,Policy p,FeedbackPolicy f,GuardStore& guards)
-        : hw(h),inputOnly(sensingOnly(h)),store(s),clock(c),planner(n),policy(p),feedback(f),monitor(guards) {}
+        : hw(h),inputOnly(sensingOnly(h)),store(s),clock(c),planner(n),policy(p),feedback(f),monitor(guards,!inputOnly) {}
 
     bool begin() {
         if (!id) stopped=!hw.requestLamp(false,++id);

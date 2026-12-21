@@ -15,11 +15,13 @@ inline bool failCommit=false;
 inline int nvs_open(const char* name,int mode,nvs_handle_t* h) {
     if(failOpen) return 2;
     spaceName=name; *h=1;
+    if(mode==NVS_READWRITE) persisted.try_emplace(name);
     return mode==NVS_READONLY && !persisted.count(name)?1:0;
 }
 inline void nvs_close(nvs_handle_t){pending.clear();}
 inline int nvs_get_blob(nvs_handle_t,const char*,void* dest,size_t* n) {
     auto& stored=persisted.at(spaceName);
+    if (stored.empty()) return ESP_ERR_NVS_NOT_FOUND;
     if (*n<stored.size()) return 1;
     *n=stored.size();
     std::memcpy(dest,stored.data(),*n);

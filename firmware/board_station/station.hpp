@@ -13,7 +13,7 @@ struct Station {
     NightPolicy night{};
     Policy policy{};
     FeedbackPolicy feedback{};
-    uint64_t profile=0;
+    uint64_t profile=0, expectedDevice=0;
     bool inputsVerified=false, rgbOffVerified=false;
     bool oledVerified=false;
 };

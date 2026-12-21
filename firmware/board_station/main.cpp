@@ -34,6 +34,13 @@ HardwareAdapter* inputs=nullptr;
 Runtime<MemoryStore>* app=nullptr;
 Session<MemoryStore>* session=nullptr;
 int64_t previous=-1,report=-1;
+#ifndef GUAVA_RGB_BENCH
+char fieldBoot[40]{};
+void fieldSample(const Sample& s) {
+    Serial.printf(",%s,%lld,",health(s.health),s.sampled_ms);
+    if(s.health==Health::Valid && std::isfinite(s.value)) Serial.printf("%.2f",s.value);
+}
+#endif
 }
 void setup() {
     Serial.begin(115200);
@@ -43,6 +50,14 @@ void setup() {
     const Station* cfg=localStation ? localStation() : nullptr;
 #endif
     if (!cfg) { Serial.println("NO_STATION / OUTPUT DISABLED"); return; }
+#ifdef GUAVA_LOCAL_STATION
+#if defined(GUAVA_RGB_BENCH)
+#error "Private bench config is read-only"
+#endif
+    if (!cfg->expectedDevice || ESP.getEfuseMac()!=cfg->expectedDevice || cfg->rgbOffVerified) {
+        Serial.println("DEVICE CONFIG BLOCKED"); return;
+    }
+#endif
     static Esp32OledOutput display;
 #ifdef GUAVA_RGB_BENCH
     static Esp32RgbBenchOutput output;
@@ -80,6 +95,9 @@ void setup() {
     snprintf(boot,sizeof boot,"dev-%08lx%08lx%08lx%08lx",(unsigned long)esp_random(),
         (unsigned long)esp_random(),(unsigned long)esp_random(),(unsigned long)esp_random());
     lab.identity.deviceBoot=boot;
+#ifndef GUAVA_RGB_BENCH
+    snprintf(fieldBoot,sizeof fieldBoot,"%s",boot);
+#endif
     static Session<MemoryStore> engine(runtime,lab.identity,cfg->soil);
     Serial.printf("boot=%s guard=%s OUTPUT_ON_DISABLED\n",boot,runtime.blocked()?"LOCKED":"OK");
     if (!network.begin(lab,engine.will())) Serial.println("NETWORK_DISABLED");
@@ -101,6 +119,15 @@ void loop() {
     if (report<0 || ms-report>=1000) {
         report=ms;
         const auto& r=inputs->raw();
+#ifndef GUAVA_RGB_BENCH
+        // 本機採樣證據獨立於 MQTT。原始健康狀態與決策端有效性分列。
+        Serial.printf("FIELD,measured,esp01,%s,%lld,%lld,%d,%d,%d,%s,%s,%s",
+            fieldBoot,ms,app->time(),associated(),network.ready(),app->blocked(),
+            app->requested()?"ON":"OFF",light(app->frame().feedback),health(app->state().effective));
+        fieldSample(r.ambient); fieldSample(r.lamp); fieldSample(r.soil);
+        fieldSample(r.temperature); fieldSample(r.humidity);
+        Serial.println();
+#endif
         Serial.printf("ms=%lld adc=%.0f/%.0f/%.0f temp=%.1f rh=%.1f wifi=%d utc=%lld mqtt=%d lock=%d heap=%u min=%u block=%u stack=%u cycle=%lld\n",
             ms,r.ambient.value,r.lamp.value,r.soil.value,r.temperature.value,r.humidity.value,
             associated(),app->time(),network.ready(),app->blocked(),ESP.getFreeHeap(),ESP.getMinFreeHeap(),

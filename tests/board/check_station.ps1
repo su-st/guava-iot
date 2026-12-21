@@ -9,6 +9,8 @@ $env:PYTHONUTF8="1"
 
 $env:PYTHONPATH="."
 $env:PYTHONOPTIMIZE="0"
+& .\.venv\Scripts\python.exe -B tests/board/test_station_config.py
+if ($LASTEXITCODE) { throw "station configuration" }
 & .\.venv\Scripts\python.exe -B tests/board/fixture.py
 if ($LASTEXITCODE) { throw "fixture" }
 $env:PYTHONPATH='.'
