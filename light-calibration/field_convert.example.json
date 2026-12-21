@@ -1,0 +1,19 @@
+{
+  "date": "2026-12-22",
+  "site_id": "",
+  "session_id": "",
+  "device_id": "esp01",
+  "config_version": "",
+  "firmware_version": "",
+  "normal_source": "NONE",
+  "sunset_ref": "2026-12-22T17:19:00+08:00",
+  "window_start": "2026-12-22T16:00:00+08:00",
+  "window_end": "2026-12-22T19:00:00+08:00",
+  "dark_adc": null,
+  "dark_compare": null,
+  "dark_s": null,
+  "max_gap_s": null,
+  "max_age_ms": null,
+  "natural_off_verified": false,
+  "notes": ""
+}
