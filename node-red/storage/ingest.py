@@ -76,8 +76,13 @@ class BootSource:
             cfg = json.loads(self.path.read_text("utf8"))
         except (OSError, ValueError) as e:
             raise ValueError("boot_file") from e
-        if not (isinstance(cfg, dict) and all(isinstance(cfg.get(k), str) and cfg[k]
+        if not (isinstance(cfg, dict) and all(isinstance(cfg.get(k), str) and cfg[k].strip()
                                               for k in ("device_boot", "host_boot"))):
+            raise ValueError("boot_file")
+        if self.base["data_source"] == "measured" and (
+                cfg["device_boot"] == cfg["host_boot"]
+                or {cfg["device_boot"], cfg["host_boot"]} & {SIM["device_boot"], SIM["host_boot"]}):
+            # 實測不可用模擬預設 boot 或兩端相同：啟動時就拒絕，避免先宣告就緒再被 Receiver 全部拒收
             raise ValueError("boot_file")
         new = {**self.base, "device_boot": cfg["device_boot"], "host_boot": cfg["host_boot"]}
         if self.current and all(self.current.cfg[k] == new[k] for k in ("device_boot", "host_boot")):
@@ -220,6 +225,8 @@ def notify(db, p):
 
 
 def main(argv=None):
+    # Windows 中文環境預設 cp950：stderr 也固定 UTF-8，Node-RED 與測試讀中文錯誤訊息才不會解碼失敗
+    sys.stderr.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", default=str(DEFAULT_DB))
     ap.add_argument("--clock", choices=("sim", "real"), default="sim",
