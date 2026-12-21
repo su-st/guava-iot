@@ -132,7 +132,7 @@ class TestCwaClient(unittest.TestCase):
         self.assertNotIn("mock-key", request.full_url)
         self.assertEqual(query["CountyName"], ["屏東縣"])
         self.assertEqual(query["timeFrom"], ["2026-12-21"])
-        self.assertEqual(query["timeTo"], ["2026-12-23"])
+        self.assertEqual(query["timeTo"], ["2026-12-24"])
 
         self.assertEqual(
             self.opener.open.call_args.kwargs["timeout"],

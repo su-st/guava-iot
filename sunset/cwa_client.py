@@ -3,7 +3,7 @@
 
 import json
 import os
-from datetime import date
+from datetime import date, timedelta
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import (
@@ -61,7 +61,7 @@ def fetch_cwa_payload(
         "format": "JSON",
         "CountyName": county,
         "timeFrom": start_day.isoformat(),
-        "timeTo": end_day.isoformat()
+        "timeTo": (end_day + timedelta(days=1)).isoformat()
     })
 
     request = Request(
