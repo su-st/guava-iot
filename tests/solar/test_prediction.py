@@ -144,5 +144,74 @@ class TestPrediction(unittest.TestCase):
         self.assert_invalid(*self.predict())
 
 
+    def test_fractional_second_precision(self):
+        from datetime import timedelta
+
+        official = datetime.fromisoformat(
+            self.target_day["cwa_sunset"]
+        )
+
+        cases = [
+            (0.25, 1),
+            (-0.25, 0),
+            (1.25, 2),
+            (-1.25, -1),
+            (0.0, 0),
+            (1.0, 1),
+            (-1.0, -1),
+            (1.0 + 5e-10, 1),
+            (1.0 - 5e-10, 1),
+            (-1.0 + 5e-10, -1),
+            (-1.0 - 5e-10, -1),
+            (1.0 + 1e-8, 2),
+            (-1.0 + 1e-8, 0),
+            (0.4, 1),
+            (-0.4, 0)
+        ]
+
+        for seconds, expected in cases:
+            with self.subTest(seconds=seconds):
+                self.training.offset_min = seconds / 60
+
+                result, reason = self.predict()
+
+                expected_dark = official + timedelta(
+                    seconds=expected
+                )
+
+                expected_ready = (
+                    expected_dark + timedelta(seconds=120)
+                )
+
+                self.assertTrue(result["valid"], reason)
+
+                self.assertEqual(
+                    result["offset_min"],
+                    self.training.offset_min
+                )
+
+                self.assertEqual(
+                    result["predicted_dark"],
+                    expected_dark.isoformat()
+                )
+
+                self.assertEqual(
+                    result["predicted_ready"],
+                    expected_ready.isoformat()
+                )
+
+                self.assertEqual(
+                    result["s1_ready"],
+                    expected_ready.isoformat()
+                )
+
+    def test_rounding_crosses_day_boundary(self):
+        # 23:59:59.5 向上取整後進入隔日
+        self.training.offset_min = (
+            398 * 60 - 0.5
+        ) / 60
+
+        self.assert_invalid(*self.predict())
+
 if __name__ == "__main__":
     unittest.main()

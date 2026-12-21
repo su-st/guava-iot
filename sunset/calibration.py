@@ -177,7 +177,7 @@ def predict_calibration(
 ):
     """產生 R5 預測與獨立 S1 候選時間，不控制燈具。"""
 
-    from math import isfinite
+    from math import ceil, isfinite
 
     target = date.fromisoformat(target_day["date"])
 
@@ -248,9 +248,21 @@ def predict_calibration(
             normal_sunset = official_sunset
 
         # R5 固定使用官方日落作為校正基準
+        offset_seconds = training.offset_min * 60.0
+
+        if not isfinite(offset_seconds):
+            raise ValueError("offset_seconds must be finite")
+
+        nearest_second = round(offset_seconds)
+
+        if abs(offset_seconds - nearest_second) <= 1e-9:
+            rounded_seconds = nearest_second
+        else:
+            rounded_seconds = ceil(offset_seconds)
+
         predicted_dark = (
             official_sunset
-            + timedelta(minutes=training.offset_min)
+            + timedelta(seconds=rounded_seconds)
         )
 
         if predicted_dark.date() != target:
