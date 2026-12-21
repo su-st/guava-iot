@@ -15,9 +15,11 @@
 - --source measured：資料庫預設 data/measured/platform.sqlite、強制停用模擬裝置、需 --boot-file；
   命令與訂閱預設 guava/esp01/（2026-12-20 組內決定：模擬 guava/sim/esp01/、重播 guava/replay/esp01/、實測 guava/esp01/）。
 """
-import argparse, json, re
+import argparse, json, re, sys
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8")  # cp950 環境下中文輸出與錯誤訊息都用 UTF-8
+sys.stderr.reconfigure(encoding="utf-8")
 _ap = argparse.ArgumentParser()
 _ap.add_argument("target", nargs="?", default=str(Path(__file__).resolve().parent.parent / "platform.json"))
 _ap.add_argument("--db", help="SQLite 路徑；預設 simulation → data/simulated/output/platform.sqlite，measured → data/measured/platform.sqlite")
@@ -26,6 +28,8 @@ _ap.add_argument("--clock", choices=("real", "sim"), default="real",
                  help="入庫判斷時效用的時鐘；sim 用 simulation.json 固定時間，只給測試站重播 B 的固定日期排程")
 _ap.add_argument("--no-sim-device", action="store_true", help="停用 C 模擬 ESP32 分頁（與 D runner 聯測時一次只開一個裝置）")
 _ap.add_argument("--source", choices=("simulation", "measured"), default="simulation", help="資料來源；模擬與實測分開保存")
+_ap.add_argument("--allow-command", action="store_true",
+                 help="measured 才需要：允許平台送燈控命令（須組長確認安全初始化與硬體條件，Broker 也要用 make_broker.py --allow-command）")
 _ap.add_argument("--topic-root", help="訂閱與命令的 topic 根；預設 simulation → guava/sim/esp01/，measured → guava/esp01/")
 ARGS = _ap.parse_args()
 MEASURED = ARGS.source == "measured"
@@ -35,6 +39,7 @@ if MEASURED:
     if ARGS.clock != "real":
         _ap.error("--source measured 只能用 --clock real")
     ARGS.no_sim_device = True   # 實測不可混入 C 模擬裝置
+CMD_LOCKED = MEASURED and not ARGS.allow_command   # 實測預設不送命令：按鈕停用，命令節點也直接丟棄
 ROOT = ARGS.topic_root or ("guava/esp01/" if MEASURED else "guava/sim/esp01/")
 if not re.fullmatch(r"guava/([a-z0-9]+/)?esp01/", ROOT):
     _ap.error("--topic-root 格式為 guava/esp01/ 或 guava/<英數小寫>/esp01/（結尾要有 /）")
@@ -61,6 +66,7 @@ return msg;"""
 MKCMD = """// 網頁只提出請求：組 v1.1 command，等 ACK 與燈旁回饋，不在此改燈狀態
 const op = msg.payload;
 if (!['ON', 'OFF', 'AUTO'].includes(op)) return null;
+if (__CMD_LOCKED__) return null;   // 實測未授權燈控：不組、不送命令
 const boot = global.get('device_boot'), host = global.get('host_boot');
 const iso = d => new Date(d + 8 * 3600e3).toISOString().replace(/\\.\\d{3}Z$/, '+08:00');
 const ms = Math.floor(Date.now() / 1000) * 1000;   // 命令時間取整秒
@@ -78,7 +84,7 @@ return [
     { topic: '__ROOT__command', payload: JSON.stringify(cmd), qos: 1, retain: false },
     { topic: 'ui/command', payload: { command_id: id, operation: op, stage: 'SENT', target_boot: boot } }
 ];"""
-MKCMD = MKCMD.replace("__SOURCE__", ARGS.source).replace("__ROOT__", ROOT)
+MKCMD = MKCMD.replace("__SOURCE__", ARGS.source).replace("__ROOT__", ROOT).replace("__CMD_LOCKED__", "true" if CMD_LOCKED else "false")
 MQTT_IN, DAEMON = "c100000000000002", "c100000000000004"
 
 # ---------------------------------------------------------------- 全站樣式
@@ -344,10 +350,11 @@ CTL = r"""<template>
   </div>
   <div class="muted empty" v-else>尚未送出命令。按鈕只送出請求；ACK、裝置動作與燈旁光學確認分開判定，ACK 不代表燈已亮。</div>
   <div class="btns">
-   <v-btn v-for="b in buttons" :key="b.op" :disabled="busy" @click="send({ payload: b.op })"
+   <v-btn v-for="b in buttons" :key="b.op" :disabled="busy || __CMD_LOCKED__" @click="send({ payload: b.op })"
      :prepend-icon="b.icon" variant="flat" class="b" :aria-label="b.label">{{ b.label }}</v-btn>
   </div>
-  <div class="muted" v-if="busy" style="margin-top:6px">等待裝置 ACK 中，收到回應或 30 秒逾時後才能再送出。</div>
+  <div class="muted" v-if="__CMD_LOCKED__" style="margin-top:6px">實測模式未授權燈控：按鈕停用，Broker 也不放行命令。只做感測資料傳輸。</div>
+  <div class="muted" v-else-if="busy" style="margin-top:6px">等待裝置 ACK 中，收到回應或 30 秒逾時後才能再送出。</div>
   <div class="muted" v-else style="margin-top:6px">手動開／關燈會進入手動租期 10 分鐘，到期自動回到自動模式。</div>
  </div>
 </template>
@@ -880,6 +887,10 @@ export default {
    const nt = p.notify || {}
    const ntf = !nt.count ? { c: 'unknown', s: '尚無事件', d: '入庫成功的事件會交給 D 的通知子流程（目前只模擬，不送 LINE）' }
     : { c: 'idle', s: nt.last.status === 'MOCK_ONLY' ? '僅模擬' : nt.last.status, d: '已交 ' + nt.count + ' 筆・最近 ' + nt.last.event_id + ' ' + nt.last.phase + '（' + this.ago(nt.last.t) + '）' }
+   const gk = Object.keys(p.gaps || {})
+   const hm = x => new Date(x).toLocaleTimeString('zh-TW', { hour12: false })
+   const gap = !gk.length ? { c: 'ok', s: '未發生', d: '本次開機尚未回報 OUTBOX_GAP 或 RECONCILE' }
+    : { c: 'warn', s: '本次開機曾發生', d: gk.map(x => x + ' 首次 ' + hm(p.gaps[x].first) + '（seq ' + p.gaps[x].firstSeq + '）、最近 ' + hm(p.gaps[x].last)).join('；') + '。是曾發生的紀錄，不代表目前仍在缺；換代後清除' }
    const clk = !t ? { c: 'unknown', s: '未知', d: '尚無遙測' } : t.time_valid ? { c: 'ok', s: '有效', d: '來源 ' + t.time_source } : { c: 'error', s: '無效', d: '裝置時間不可信' }
    return [
     { k: 'MQTT Broker', icon: 'mdi-access-point-network', ...mq },
@@ -887,6 +898,7 @@ export default {
     { k: 'ESP32 裝置', icon: 'mdi-chip', ...dev },
     { k: '資料庫寫入', icon: 'mdi-database-outline', ...db },
     { k: '拒收訊息', icon: 'mdi-shield-alert-outline', ...rej },
+    { k: '資料缺口（本次開機）', icon: 'mdi-database-alert-outline', ...gap },
     { k: '通知子流程（D）', icon: 'mdi-bell-outline', ...ntf },
     { k: '裝置時鐘', icon: 'mdi-clock-outline', ...clk }
    ]
@@ -911,6 +923,9 @@ const p = context.get('p') || { started: now, telemetry: null, status: null, sna
 p.notify = p.notify || { count: 0, last: null, stored: 0 };
 p.archived = p.archived || 0;
 p.statusSeq = p.statusSeq ?? -1;
+// 本次開機曾回報的資料缺口：裝置 status.error 一次只放一個值（LOCKED 優先），平台自己記住首次與最近一次，換代才清除
+p.gaps = p.gaps || {};
+const GAP_TXT = { OUTBOX_GAP: '待送佇列溢出，部分事件或 ACK 未送達', RECONCILE: '有未結案事件缺可信起訖，待對帳' };
 const c = p.ctl;
 const ACK_END = ['REJECTED', 'FAILED', 'APPLIED', 'TIMEOUT', 'NO_DEVICE', 'BOOT_CHANGED'];
 const log = (cat, cls, text) => { p.log.unshift({ t: now, cat, cls, text }); if (p.log.length > 50) p.log.length = 50; };
@@ -943,7 +958,7 @@ function setBoot(r) {
     global.set('host_boot', r.host_boot);
     if (old && old.device === r.device_boot && old.host === r.host_boot) return;
     // 換代：舊即時狀態全部作廢，進行中的命令判為裝置換代，之後的舊 ACK 由 ingest 以 boot 拒收
-    p.telemetry = null; p.status = null; p.snapshot = null; p.statusSeq = -1;
+    p.telemetry = null; p.status = null; p.snapshot = null; p.statusSeq = -1; p.gaps = {};
     Object.assign(c, fresh());
     for (const x of p.cmds) {
         if (x.result !== 'PENDING') continue;
@@ -1036,6 +1051,11 @@ if (msg.status) {                                   // 節點狀態（MQTT 連�
         } else {
             const old = p.status;
             p.status = m; p.statusSeq = m.seq; p.received = now;
+            if (GAP_TXT[m.error]) {
+                const g = p.gaps[m.error];
+                if (!g) log('device', 'warn', '本次開機曾發生資料缺口：' + m.error + '（' + GAP_TXT[m.error] + '，seq ' + m.seq + '）');
+                p.gaps[m.error] = { first: g ? g.first : now, firstSeq: g ? g.firstSeq : m.seq, last: now, lastSeq: m.seq, boot: m.boot_id };
+            }
             global.set('device_boot', m.online ? m.boot_id : null);
             if (!old || old.online !== m.online || old.boot_id !== m.boot_id) log('device', m.online ? 'ok' : 'error', m.online ? '裝置上線（開機 ' + m.boot_id + '）' : '裝置離線');
         }
@@ -1142,7 +1162,7 @@ for gid, page, name, width, order, title in GROUPS:
                   "showTitle": title, "className": "", "visible": "true", "disabled": "false", "groupType": "default"})
 SIM_NOTE = ("資料標記為 simulation，來自聯測裝置（C 模擬裝置已停用），不能當實測結果。" if ARGS.no_sim_device
             else "目前沒有連接實體裝置，數值由 C 的模擬裝置產生。")
-TEMPLATES = [(tid, gid, name, fmt.replace("__ROOT__", ROOT).replace("__SIM_NOTE__", SIM_NOTE), wires)
+TEMPLATES = [(tid, gid, name, fmt.replace("__ROOT__", ROOT).replace("__SIM_NOTE__", SIM_NOTE).replace("__CMD_LOCKED__", "true" if CMD_LOCKED else "false"), wires)
              for tid, gid, name, fmt, wires in TEMPLATES]
 for k, (tid, gid, name, fmt, wires) in enumerate(TEMPLATES):
     flows.append({"id": tid, "type": "ui-template", "z": TAB2, "group": gid, "page": "", "ui": "", "name": name,

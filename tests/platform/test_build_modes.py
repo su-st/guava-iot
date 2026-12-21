@@ -93,5 +93,72 @@ class Site(unittest.TestCase):
             shutil.rmtree(site, ignore_errors=True)
 
 
+class CommandLock(unittest.TestCase):
+    """實測預設未授權燈控：命令節點直接丟棄、按鈕停用；--allow-command 才放行。模擬不受影響。"""
+    def mk(self, flows):
+        return next(n for n in flows if n.get("type") == "function" and "網頁只提出請求" in n.get("func", ""))
+
+    def btn(self, flows):
+        return [n["format"] for n in flows if n.get("type") == "ui-template" and "send({ payload: b.op })" in n.get("format", "")]
+
+    def test_measured_locked_by_default(self):
+        p, f = build("--source", "measured", "--boot-file", "b.json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("if (true) return null;", self.mk(f)["func"])
+        self.assertTrue(self.btn(f) and all(':disabled="busy || true"' in x for x in self.btn(f)))
+
+    def test_allow_command_and_simulation(self):
+        for args in (("--source", "measured", "--boot-file", "b.json", "--allow-command"), ()):
+            p, f = build(*args)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("if (false) return null;", self.mk(f)["func"])
+            self.assertTrue(all(':disabled="busy || false"' in x for x in self.btn(f)))
+
+
+class GapLatch(unittest.TestCase):
+    """OUTBOX_GAP、RECONCILE 記為本次開機曾發生，LOCKED 不覆蓋，換代清除。"""
+    def test_state_code(self):
+        p, f = build("--source", "measured", "--boot-file", "b.json")
+        st = next(n for n in f if n.get("type") == "function" and "p.gaps" in n.get("func", ""))["func"]
+        self.assertIn("p.statusSeq = -1; p.gaps = {};", st)          # 換代清除
+        self.assertIn("if (GAP_TXT[m.error])", st)                     # 只在缺口值時記錄，其他值不清除
+        self.assertNotIn("delete p.gaps", st)
+
+
+class Broker(unittest.TestCase):
+    def run_mb(self, *args):
+        d = tempfile.mkdtemp()
+        p = subprocess.run([sys.executable, "node-red/ui/make_broker.py", "--out", d, *args], cwd=ROOT,
+                           capture_output=True, text=True, encoding="utf8")
+        out = {f.name: f.read_text(encoding="utf8") for f in Path(d).iterdir()}
+        shutil.rmtree(d)
+        return p, out
+
+    def test_rejects_non_private_and_1883(self):
+        for args in (["--lan-ip", "0.0.0.0"], ["--lan-ip", "8.8.8.8"], ["--lan-ip", "26.10.20.30"],
+                     ["--lan-ip", "abc"], ["--lan-ip", "192.168.1.5", "--port", "1883"]):
+            p, out = self.run_mb(*args)
+            self.assertNotEqual(p.returncode, 0, args)
+            self.assertEqual(out, {}, args)
+
+    def test_least_privilege(self):
+        p, out = self.run_mb("--lan-ip", "192.168.1.5")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        conf, acl = out["mosquitto-measured.conf"], out["mosquitto-measured.acl"]
+        self.assertIn("allow_anonymous false", conf)
+        self.assertNotIn("0.0.0.0", conf)
+        self.assertEqual(re.findall(r"^listener .*", conf, re.M), ["listener 1884 127.0.0.1", "listener 1884 192.168.1.5"])
+        self.assertNotIn("sim", acl.replace("# measured only", ""))
+        self.assertNotIn("readwrite", acl)
+        self.assertNotIn("#", "\n".join(l for l in acl.splitlines() if l.startswith("topic")))
+        dev, plat = acl.split("user guava-platform")
+        self.assertIn("topic read guava/esp01/command", dev)
+        self.assertNotIn("topic write guava/esp01/command", dev)
+        self.assertIn("# lamp control not authorized: topic write guava/esp01/command", plat)
+        self.assertNotIn("schedule", plat)
+        p, out = self.run_mb("--lan-ip", "192.168.1.5", "--allow-command")
+        self.assertIn("\ntopic write guava/esp01/command", out["mosquitto-measured.acl"].split("user guava-platform")[1])
+
+
 if __name__ == "__main__":
     unittest.main()
