@@ -6,7 +6,7 @@
   .venv\\Scripts\\python.exe node-red/merge.py --d-build <D 的 node-red/notify/build.cjs> --boot <裝置 boot> [--out 路徑]
       以 D 的 build(responses=[], deviceBoot) 產生新版通知子流程（不改 D 的檔案），boot 須與可信 boot 設定一致
 """
-import argparse, json, subprocess
+import argparse, json, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -45,6 +45,7 @@ def merge(notify=None, out=None):
 
 
 if __name__ == "__main__":
+    sys.stderr.reconfigure(encoding="utf-8")  # cp950 環境下中文錯誤訊息也用 UTF-8
     ap = argparse.ArgumentParser()
     ap.add_argument("--d-build", help="D 的 node-red/notify/build.cjs 路徑")
     ap.add_argument("--boot", help="交給 D build() 的裝置 boot")

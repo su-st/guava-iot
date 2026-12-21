@@ -150,6 +150,8 @@ def export_csv(db, params, out):
 
 
 def main(argv=None):
+    if hasattr(sys.stderr, "reconfigure"):  # cp950 環境下 argparse 中文錯誤也用 UTF-8
+        sys.stderr.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", default=str(DEFAULT_DB))
     ap.add_argument("--q", help="base64 JSON 查詢參數（Node-RED 用）")
