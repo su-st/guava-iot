@@ -13,9 +13,20 @@ int main() {
     failOpen=true;
     assert(!provisionBlank(77,3,false,approval));
     failOpen=false;
+    nvs_handle_t handle{};
+    assert(nvs_open("guava-read",NVS_READWRITE,&handle)==ESP_OK);
+    nvs_close(handle); // 建立命名空間後、寫 blob 前中斷
+    assert(!provisionBlank(77,3,false,approval));
+    persisted.clear(); // 另一塊全新模擬板
     failCommit=true;
     assert(!provisionBlank(77,3,false,approval));
     failCommit=false;
+    // 已建立命名空間，寫入未完成。不得再把它當成新板。
+    assert(!provisionBlank(77,3,false,approval));
+    NvsBackend broken("guava-read");
+    NvsGuard interrupted(broken,binding(77,3,false));
+    assert(Monitor(interrupted).state().locked);
+    persisted.clear(); // 以下為另一塊全新模擬板
     assert(provisionBlank(77,3,false,approval));
     NvsBackend fresh("guava-read");
     NvsGuard ok(fresh,binding(77,3,false)), foreign(fresh,binding(78,3,false));

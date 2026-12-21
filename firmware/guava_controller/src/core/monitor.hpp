@@ -69,7 +69,7 @@ class Monitor {
 
 public:
     explicit Monitor(State initial={}) : state_(initial) {}
-    explicit Monitor(GuardStore& store) : store_(&store) {
+    explicit Monitor(GuardStore& store,bool persist=true) : store_(persist?&store:nullptr) {
         auto record=checkpoint(state_);
         if (store.loadGuard(record)) {
             state_=restore(record);

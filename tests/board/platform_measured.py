@@ -54,6 +54,33 @@ with tempfile.TemporaryDirectory() as work:
             unexpected.close()
             raise AssertionError("不同來源不得重開同一資料庫")
     print("C boot, DB isolation OK",stored,"stored",rejected)
+    if "--locked" in sys.argv:
+        # station_guard 在空白保護槽、禁止輸出下產出的合成資料。隔離庫不可混入實板資料。
+        runner=subprocess.check_output(["wsl.exe","-d","Ubuntu","--",".venv/board-station-guard"])
+        db=ingest.connect(root/"data/measured/locked.sqlite","measured")
+        receiver=Receiver(dict(SIM,**boot,data_source="measured"))
+        packets=[row[7:] for row in runner.splitlines() if row.startswith(b"PACKET ")]
+        assert packets
+        for raw in packets:
+            env=json.dumps(dict(topic=receiver.topic("telemetry"),retained=False,
+                                b64=base64.b64encode(raw).decode()))
+            outcome=ingest.handle(db,receiver,env,time(SIM["now"]))
+            assert outcome.get("stored"),outcome
+        db.close()
+        with ingest.connect(root/"data/measured/locked.sqlite","measured") as saved:
+            rows=saved.execute("SELECT body FROM messages ORDER BY seq").fetchall()
+            assert [json.loads(x[0]) for x in rows]==[json.loads(p) for p in packets]
+        query_spec=importlib.util.spec_from_file_location("field_query",root/"node-red/storage/query.py")
+        query=importlib.util.module_from_spec(query_spec)
+        query_spec.loader.exec_module(query)
+        path=root/"field.csv"
+        assert query.export_csv(saved,query.parse_params({"kind":"telemetry"}),path)==len(rows)
+        import csv
+        with path.open(encoding="utf8",newline="") as f:
+            exported=list(csv.reader(f))[1:]
+        assert sorted(row[-1] for row in exported)==sorted(row[0] for row in rows)
+        saved.close()
+        print("locked telemetry -> C SQLite reopen + CSV OK",len(rows))
     shutil.copy(root/"node-red/flows.json",root/"out.json")
     build=run("node-red/ui/build_ui.py","out.json","--source","measured","--topic-root","guava/esp01/","--boot-file","boot.json")
     assert not build.returncode,build.stderr
