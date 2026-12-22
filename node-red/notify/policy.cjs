@@ -24,8 +24,10 @@ function bindBoot(state,boot) {
 // 只處理上游已依 MQTT v1.1 驗證的事件及即時狀態。此函式也會嵌入 Node-RED Function。
 function register(state, topic, m, cfg, uuid, now, retained=true) {
     const skip = reason => ({reason});
-    if (!m || cfg.data_source !== 'simulation' || m.data_source !== 'simulation' ||
-        topic !== 'guava/sim/'+cfg.device_id+'/'+m.kind ||
+    // 實測只有展示建置明示 channel=line-test 才放行。設定與封包來源、路由必須完全一致。
+    const demo = cfg.data_source === 'measured' && cfg.channel === 'line-test';
+    if (!m || !(demo || cfg.data_source === 'simulation') || m.data_source !== cfg.data_source ||
+        topic !== (demo ? 'guava/' : 'guava/sim/')+cfg.device_id+'/'+m.kind ||
         m.schema_version !== '1.1' || m.device_id !== cfg.device_id ||
         m.site_id !== cfg.site_id || m.boot_id !== cfg.device_boot) return skip('ISOLATION');
     const cancel = incident => {
@@ -118,7 +120,7 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
     if (phase === 'REQUESTED') return skip('WAIT_FEEDBACK');
     if (lamp && phase === 'FAILED' && m.decision_reason === 'SUPERSEDED') return skip('SUPERSEDED');
 
-    const alias = 'mock';
+    const alias = demo ? 'line-test' : 'mock';
     // 僅通知表以修訂區分策略轉換。MQTT 仍使用原階段。
     const noticePhase = switched ? 'DEGRADED@'+rev : phase;
     const key = JSON.stringify([m.device_id,id,noticePhase,alias]);
@@ -154,13 +156,19 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         fault[type][0]+(recovered ? '已解除' : '');
     const advice = recovered ? '核對恢復後策略及剩餘異常' :
         lamp ? (phase === 'CONFIRMED' ? '保留量測紀錄' : fault.LAMP_FAULT[1]) : fault[type][1];
+    // 觸發原因取同案第一筆，光學確認不覆蓋原因。
+    const origin = previous?.reason ?? m.decision_reason;
+    const trigger = {SUNSET_REACHED:'日落',CUTOFF_REACHED:'日落（夜間時段結束）',DARK_CONFIRMED:'光照',
+        BRIGHT_CONFIRMED:'光照',CWA_S0:'備援',MANUAL:'手動',MANUAL_ENDED:'手動（返回自動）'}[origin] ??
+        (type === 'AMBIENT_FAULT' ? '備援' : lamp ? '保護停機或其他' : null);
     const candidate = c => !c ? '未提供' : (c.available ? c.decision : '不可用／'+c.decision)+
         (c.at ? ' '+c.at : '')+'（'+c.reason+'）';
     const lines = [
-        '【模擬・'+label+'】'+title,
+        (demo ? '【實測展示・' : '【模擬・')+label+'】'+title,
         m.site_id+'／'+m.device_id+'　事件 '+id+' #'+rev,
         m.time_valid ? '事件時間 '+m.timestamp+'（已校時）' : '時間無效，待核對',
         '原因 '+(lamp && previous && !m.decision_reason.startsWith(previous.reason+'/') ? previous.reason+' → ' : '')+m.decision_reason+'，處置 '+m.action,
+        ...(trigger ? ['觸發 '+trigger] : []),
         '實際模式 '+mode+'，依據 '+m.basis+'，正常來源 '+m.normal_source,
         '環境光 '+m.ambient_health+'，排程'+(m.schedule_valid?'有效':'無效'),
         '本事件命令 '+m.lamp_command+(phase === 'CONFIRMED' ? '，確認時回饋 ' : '，事件當時光學回饋 ')+m.lamp_feedback,
@@ -191,7 +199,8 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         event_type:type,revision:rev,event_time:m.timestamp,command_id:m.command_id,
         reason:m.decision_reason,strategy:m.control_strategy,feedback:m.lamp_feedback,
         limits:m.limitations,source:m.normal_source,
-        status:'MOCK_ONLY',outcome:'PENDING',attempts:[],retry_key:uuid(),
+        trigger,
+        status:demo ? 'LINE_TEST' : 'MOCK_ONLY',outcome:'PENDING',attempts:[],retry_key:uuid(),
         body:JSON.stringify({to:alias,messages:[{type:'text',text:lines.join('\n')}]})};
     state.jobs[key]=job;
     return {job};

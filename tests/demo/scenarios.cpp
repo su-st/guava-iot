@@ -1,0 +1,282 @@
+// 展示站端到端離線情境：假感測與假 GPIO，其餘沿用正式解碼、會話、核心與 A 驅動（含待 A 確認的修改檔）。
+// 時間、ADC 與排程皆為合成，不可作為實測證據。輸出封包供 verify.py 以共同契約與通知政策複核。
+#include "src/board/demo.hpp"
+#include <esp32_relay_output.hpp>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+using namespace guava;
+using namespace guava::board;
+namespace {
+int64_t T=0;
+int64_t mono() { return T; }
+int failures=0;
+std::string plan;
+constexpr int64_t sunset=1797931140;  // 2026-12-22T17:19:00+08:00
+constexpr int64_t sunrise=1797978900; // 2026-12-23T06:35:00+08:00
+constexpr int margin=1800;
+
+struct World final : SensorSource {
+    float ambient=1800, dark=3300, bright=1200;
+    bool ambientIn=true, lampIn=true, broken=false;
+    int loose=0;
+    bool pin() const {
+        const auto& c=lamp_stub::calls;
+        for (size_t i=c.size();i--;) if (c[i].kind=='W' && c[i].pin==25) return c[i].value==LOW; // 低電位動作
+        return false;
+    }
+    int64_t nowMs() override { return T; }
+    // A 的 T7 實測浮接範圍：環境端 0～205，燈旁端 103～443。
+    Sample readAdc(AdcChannel c) override {
+        loose=(loose+37)%206;
+        float v=2100;
+        if (c==AdcChannel::Ambient) v=ambientIn?ambient:loose;
+        if (c==AdcChannel::Lamp) v=!lampIn?103+loose:pin() && !broken?bright:dark;
+        return {v,Health::Valid,T};
+    }
+    DhtSamples readDht() override { return {{25,Health::Valid,T},{60,Health::Valid,T}}; }
+};
+struct Screen final : DisplayOutput { std::string reason; void show(const OledFrame& f) override { reason=f.rows[7]; } };
+
+struct Rig {
+    std::string name;
+    int64_t start;
+    World world;
+    Esp32RelayOutput relay{true};
+    Screen screen;
+    OpticalProfile optics;
+    LampDriver lamp;
+    HardwareAdapter adapter;
+    DemoHardware hw;
+    MemoryStore store;
+    Runtime<MemoryStore> app;
+    Session<MemoryStore> session;
+    std::vector<std::string> events;
+    std::string ack, telemetry;
+    bool online=true, first=true, sync=true, locked=false;
+    int serial=0;
+    static OpticalProfile shielded() {
+        OpticalProfile p{};
+        p.approved=p.ambient_independent=true; p.adc_max=4095; p.disconnected_max=443;
+        p.on_min=800; p.on_max=1600; p.off_min=2400; p.off_max=3900;
+        p.settle_ms=300; p.max_age_ms=1500; p.max_pair_skew_ms=0; p.max_gap_ms=1500; p.required_samples=3;
+        return p;
+    }
+    static DemoGate allowed() { DemoGate g; g.supervised=g.lowVoltageOnly=g.bootOffVerified=true; g.maxOnMs=600000; return g; }
+    Rig(std::string n,int64_t at,DemoGate g=allowed(),bool manual=false)
+        : name(std::move(n)),start(at),optics(shielded()),lamp(relay,mono,optics),
+          adapter(world,{4095,LightDirection::BrighterLower,1500,6000},{200,2500},lamp,screen),hw(adapter,g),
+          app(hw,store,{at-86400,at+864000,14400,2},{margin,-1},{0,0,20,10,5,600,5,3},{5,3}),
+          session(app,Identity{"dev-"+name,"demo-host",30,600,"demo-test"}) {
+        T=0;
+        lamp_stub::calls.clear();
+        relay.beginOff();
+        check(!world.pin(),"開機第一步為 OFF");
+        check(lamp.begin(true) && app.begin(),"啟動");
+        session.allowManualOn=manual;
+    }
+    void check(bool ok,const char* what) {
+        if (!ok) { ++failures; std::cerr<<"FAIL "<<name<<" t="<<T/1000.0<<" "<<what<<"\n"; }
+    }
+    int64_t now() const { return start+T/1000; }
+    bool has(const std::string& s) const { for (auto& e:events) if (e==s) return true; return false; }
+    size_t count(const std::string& s) const { return std::count(events.begin(),events.end(),s); }
+    void step(const Incoming* in=nullptr) {
+        const bool ok=adapter.refresh();
+        if (!ok) app.inhibit();
+        if (hw.overtime(T)) app.inhibit();
+        Incoming schedule{Kind::Schedule,plan.data(),int(plan.size()),1};
+        session.tick(T,first && sync?start:0,online,first?&schedule:in,[&](Kind k,const std::string& body) {
+            std::cout<<"PACKET "<<name<<" "<<now()<<" "<<route(k).topic<<" "<<body<<"\n";
+            JsonDocument j;
+            check(!deserializeJson(j,body),"JSON");
+            if (k==Kind::Ack) ack=std::string(j["result"].as<const char*>())+"/"+j["reason"].as<const char*>();
+            if (k==Kind::Telemetry) telemetry=body;
+            if (k==Kind::Event) events.push_back(std::string(j["event_type"].as<const char*>())+"/"+
+                j["phase"].as<const char*>()+"/"+j["decision_reason"].as<const char*>());
+            return true;
+        });
+        first=false;
+        check(world.pin()==app.requested(),"腳位與目標一致");
+        T+=100;
+    }
+    void run(double seconds) { for (int n=int(seconds*10);n-->0;) step(); }
+    void command(const char* op,int lease) {
+        JsonDocument j;
+        const auto t=now();
+        j["schema_version"]="1.1"; j["device_id"]="esp01"; j["site_id"]="sim-site"; j["data_source"]="measured";
+        j["boot_id"]="demo-host"; j["seq"]=++serial; j["timestamp"]=iso(t); j["time_valid"]=true; j["kind"]="command";
+        j["target_boot_id"]="dev-"+name; j["command_id"]=name+"-"+std::to_string(serial); j["command_seq"]=serial;
+        j["operation"]=op; j["expires_at"]=iso(t+30);
+        if (lease) j["lease_until"]=iso(t+lease); else j["lease_until"]=nullptr;
+        std::string body;
+        serializeJson(j,body);
+        Incoming in{Kind::Command,body.data(),int(body.size()),0};
+        step(&in);
+    }
+    bool on() const { return world.pin(); }
+    ~Rig() { std::cerr<<name<<" 完成，事件 "<<events.size()<<"\n"; }
+};
+const std::string darkOn="LAMP_ON/REQUESTED/DARK_CONFIRMED", brightOff="LAMP_OFF/REQUESTED/BRIGHT_CONFIRMED";
+
+void video() { // 老師要求的主流程
+    Rig r("video",sunset-60);
+    r.world.ambient=3400;
+    r.run(55);
+    r.check(!r.on(),"日落前即使很暗也不開燈");
+    r.run(10);
+    r.check(r.on() && r.has("LAMP_ON/REQUESTED/SUNSET_REACHED"),"到達日落才開燈，原因為日落");
+    r.world.ambient=1800;
+    r.run(15);
+    r.check(!r.on() && r.has(brightOff),"光照恢復後關燈");
+    r.world.ambient=3400;
+    r.run(15);
+    r.check(!r.on(),"低光未達持續時間不開燈");
+    r.run(10);
+    r.check(r.on() && r.has(darkOn),"低光持續後開燈，原因為光照");
+    r.world.ambient=1800;
+    r.run(15);
+    r.check(!r.on(),"拔線前燈為關閉");
+    JsonDocument j;
+    deserializeJson(j,r.telemetry);
+    r.check(j["soil_raw"]==2100 && j["temperature_c"]==25 && j["humidity_pct"]==60 && j["soil_relative_pct"].isNull(),
+            "遙測含土壤原值與溫濕度");
+    r.world.ambientIn=false;
+    r.run(8);
+    r.check(r.on() && !r.app.blocked(),"拔線後備援開燈且不誤鎖");
+    r.check(r.has("AMBIENT_FAULT/DEGRADED/AMBIENT_UNAVAILABLE") && r.has("LAMP_ON/REQUESTED/CWA_S0"),"備援事件");
+    r.check(r.screen.reason=="R:S0","OLED 顯示 S0");
+    r.run(60);
+    r.check(r.on() && r.count("AMBIENT_FAULT/DEGRADED/AMBIENT_UNAVAILABLE")==1,"持續故障不重複通報");
+    r.world.ambientIn=true;
+    r.run(20);
+    r.check(!r.on() && r.has("AMBIENT_FAULT/RECOVERED/CLEARED"),"接回後恢復正常");
+    r.check(!r.app.blocked() && !r.session.dropped,"全程無鎖定與遺漏");
+}
+void whileOn() { // 燈亮時拔線、斷網
+    Rig r("unplugon",sunset+600);
+    r.world.ambient=3400;
+    r.run(25);
+    r.check(r.on(),"開燈");
+    r.online=false;
+    r.world.ambientIn=false;
+    r.run(30);
+    r.check(r.on() && !std::strcmp(r.app.decision().strategy,"S0"),"斷網且拔線仍以有效排程備援");
+    const auto sent=r.events.size();
+    r.online=true;
+    r.run(3);
+    r.check(r.events.size()>sent && r.has("AMBIENT_FAULT/DEGRADED/AMBIENT_UNAVAILABLE"),"重連補送");
+}
+void lampFaults() {
+    for (int kind=0;kind<3;++kind) {
+        Rig r("lamp"+std::to_string(kind),sunset+600);
+        r.world.ambient=3400;
+        if (kind==0) r.world.broken=true;
+        if (kind==2) r.world.dark=4095;
+        r.run(25);
+        if (kind==1) { r.check(r.on(),"開燈"); r.world.lampIn=false; }
+        r.run(10);
+        r.check(!r.on() && r.app.blocked(),kind==0?"燈未亮即鎖定":kind==1?"拔燈旁感測器即關燈鎖定":"燈旁暗值飽和時拒絕開燈");
+        r.check(r.events.size() && r.has("LAMP_FAULT/FAILED/FEEDBACK_UNCONFIRMED")+r.has("LAMP_FAULT/FAILED/FEEDBACK_MISMATCH")==1,"燈具故障事件");
+        if (kind==0) r.check(r.has("LAMP_ON/FAILED/FEEDBACK_MISMATCH"),"開燈未確認事件");
+        r.world.lampIn=true; r.world.broken=false; r.world.dark=3300;
+        r.run(40);
+        r.check(!r.on(),"未重新上電不自動恢復");
+    }
+}
+void gates() {
+    for (int kind=0;kind<4;++kind) {
+        auto g=Rig::allowed();
+        if (kind==0) g.supervised=false;
+        if (kind==1) g.lowVoltageOnly=false;
+        if (kind==2) g.bootOffVerified=false;
+        if (kind==3) g.maxOnMs=DemoGate::limitMs+1;
+        Rig r("gate"+std::to_string(kind),sunset+600,g);
+        r.world.ambient=3400;
+        r.run(40);
+        bool ever=false;
+        for (auto& c:lamp_stub::calls) ever|=c.kind=='W' && c.value==LOW;
+        r.check(!ever,"閘門未全開時從未輸出 ON");
+        r.check(r.has("LAMP_ON/FAILED/DRIVER_REJECTED"),"拒絕開燈有失敗事件");
+    }
+    auto g=Rig::allowed();
+    g.maxOnMs=30000;
+    Rig r("overtime",sunset+600,g);
+    r.world.ambient=3400;
+    r.run(45);
+    r.check(r.on(),"上限內亮燈");
+    r.run(20);
+    r.check(!r.on() && r.app.blocked(),"超過單次上限即關燈鎖定");
+}
+void invalidTime() {
+    Rig r("noclock",sunset+600);
+    r.sync=false;
+    r.world.ambient=3400;
+    r.run(40);
+    r.check(!r.on(),"未校時不開燈");
+    Rig d("daytime",sunset-3600);
+    d.world.ambientIn=false;
+    d.run(40);
+    d.check(!d.on() && d.has("AMBIENT_FAULT/DEGRADED/AMBIENT_UNAVAILABLE"),"白天拔線只通報不開燈");
+}
+void cutoff() {
+    Rig r("cutoff",sunrise-margin-60);
+    r.world.ambient=3400;
+    r.run(40);
+    r.check(r.on(),"清晨前開燈");
+    r.run(30);
+    r.check(!r.on() && r.has("LAMP_OFF/REQUESTED/CUTOFF_REACHED"),"接近日出關燈並記錄原因");
+}
+void covered() { // 記錄已知限制：完全飽和的遮光會走 S0
+    Rig r("saturated",sunset+600);
+    r.run(5);
+    r.world.ambient=4095;
+    r.run(10);
+    r.check(r.on() && r.has("LAMP_ON/REQUESTED/CWA_S0") && !r.has(darkOn),"飽和遮光視為感測故障");
+}
+void manual() {
+    {
+        Rig r("manualoff",sunset+600);
+        r.run(5);
+        r.command("ON",120);
+        r.run(3);
+        r.check(!r.on() && r.ack=="REJECTED/POLICY","第一階段拒絕網頁 ON");
+        r.world.ambient=3400;
+        r.run(25);
+        r.check(r.on(),"拒絕命令不影響自動");
+        r.command("OFF",120);
+        r.run(3);
+        r.check(!r.on() && r.ack=="APPLIED/TARGET_SET" && r.has("LAMP_OFF/REQUESTED/MANUAL"),"網頁 OFF 任何階段皆可用");
+    }
+    Rig r("manual",sunset+600,Rig::allowed(),true);
+    r.run(5);
+    r.command("ON",120);
+    r.run(3);
+    r.check(r.on() && r.has("LAMP_ON/REQUESTED/MANUAL"),"第二階段網頁 ON");
+    r.command("AUTO",0);
+    r.run(3);
+    r.check(!r.on() && r.has("LAMP_OFF/REQUESTED/MANUAL_ENDED"),"返回自動並記錄原因");
+    r.command("ON",20);
+    r.run(3);
+    r.check(r.on(),"再次手動 ON");
+    r.run(25);
+    r.check(!r.on() && r.count("LAMP_OFF/REQUESTED/MANUAL_ENDED")==2,"租期到期返回自動");
+    r.world.ambientIn=false;
+    r.run(10);
+    r.command("ON",120);
+    r.check(r.ack=="REJECTED/POLICY","感測故障時不接受手動 ON，由 S0 控制");
+    Rig d("manualday",sunset-3600,Rig::allowed(),true);
+    d.run(5);
+    d.command("ON",120);
+    d.run(3);
+    d.check(!d.on() && d.ack=="REJECTED/POLICY","白天不接受手動 ON");
+}
+}
+int main(int argc,char** argv) {
+    std::ifstream f(argc>1?argv[1]:"");
+    plan={std::istreambuf_iterator<char>(f),{}};
+    if (plan.empty()) { std::cerr<<"缺少排程\n"; return 2; }
+    video(); whileOn(); lampFaults(); gates(); invalidTime(); cutoff(); covered(); manual();
+    std::cerr<<(failures?"FAILED ":"demo scenarios OK ")<<failures<<"\n";
+    return failures!=0;
+}

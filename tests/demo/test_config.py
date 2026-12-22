@@ -1,0 +1,79 @@
+"""展示站設定與排程反例。只在記憶體產生合成值，不連線。"""
+import copy
+from datetime import datetime
+import unittest
+
+from contracts.v1.validate import encode
+from tests.demo import fixture
+from tools import demo_station as t
+
+WHEN = datetime.fromisoformat(fixture.NOW)
+STAMP = int(WHEN.timestamp())
+
+
+class DemoConfig(unittest.TestCase):
+    def setUp(self):
+        self.good = fixture.config(STAMP)
+        t.validate(self.good, STAMP)
+
+    def reject(self, path, value):
+        bad = copy.deepcopy(self.good)
+        node = bad
+        for k in path[:-1]:
+            node = node[k]
+        node[path[-1]] = value
+        with self.subTest(path=path, value=value), self.assertRaises(ValueError):
+            t.validate(bad, STAMP)
+
+    def test_template_is_blocked(self):
+        import json
+        with self.assertRaises(ValueError):
+            t.validate(json.loads(t.TEMPLATE.read_text("utf8")), STAMP)
+
+    def test_rejects(self):
+        for key, values in dict(supervised=[False, 1], low_voltage_led_only=[False], relay_gpio=[18, 25.0],
+                relay_contact=["NC", ""], relay_coil_v=[12, 5.0], relay_active_low=[None, 0],
+                relay_in_idle_mv=[None, 3301, 5000], external_off_resistor=[False], boot_trials=[19],
+                boot_glitches=[None, 1], max_on_s=[0, 1801], manual_on=[None], soil_probe=[""],
+                dark_s=[9], bright_s=[0], suspect_s=[1, 6], sunrise_margin_s=[-1], extra=[1]).items():
+            for v in values:
+                self.reject(["demo", key], v)
+        for key, values in dict(disconnected_max=[None, 211], bright_raw=[3150], dark_raw=[4095], valid_max=[3999, 4096]).items():
+            for v in values:
+                self.reject(["demo", "ambient", key], v)
+        for key, values in dict(shielded=[False], disconnected_max=[None, 761], on_max=[2301], off_max=[4095],
+                                samples=[1, 21], settle_ms=[99, 4500], max_gap_ms=[200]).items():
+            for v in values:
+                self.reject(["demo", "lamp", key], v)
+        for key, values in dict(approved_config=["station-x", "sim-x"], clock_ttl=[10800], isolated=[False],
+                                source=["simulation"], broker=["mqtt://192.168.1.2:1883"]).items():
+            for v in values:
+                self.reject(["station", key], v)
+
+    def test_header_has_no_plain_secret(self):
+        text = t.header(self.good)
+        for k in ("wifi_pass", "password", "ssid"):
+            self.assertNotIn(self.good["station"][k], text)
+        self.assertIn("d.gate.maxOnMs=600*1000LL", text)
+
+    def test_schedule(self):
+        good = fixture.schedule(self.good["demo"])
+        start, stop = t.schedule(self.good, encode(good), WHEN)
+        self.assertEqual((start.isoformat(), stop.isoformat()),
+                         ("2026-12-22T17:19:00+08:00", "2026-12-23T06:05:00+08:00"))
+        def bad(change, now=WHEN):
+            m = copy.deepcopy(good)
+            change(m)
+            with self.assertRaises(ValueError):
+                t.schedule(self.good, encode(m), now)
+        bad(lambda m: m["threshold"].update(valid_min=0))          # 拔線會被當成正常讀值
+        bad(lambda m: m["threshold"].update(direction="BRIGHTER_HIGH"))
+        bad(lambda m: m.update(config_version="demo-other"))
+        bad(lambda m: m.update(boot_id="other-host"))
+        bad(lambda m: m.update(data_source="simulation"))
+        bad(lambda m: m["days"][2].update(cwa_valid=False, cwa_sunrise=None, cwa_sunset=None, cwa_source=None))
+        bad(lambda m: None, datetime.fromisoformat("2026-12-23T12:00:00+08:00"))  # 昨日的排程
+
+
+if __name__ == "__main__":
+    unittest.main()

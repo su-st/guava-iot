@@ -223,6 +223,8 @@ class Session {
 public:
     unsigned queued() const { return waiting; }
     unsigned dropped=0,invalid=0;
+    // 預設沿用原行為。展示第一階段設為 false，網頁 ON 只回 REJECTED／POLICY，OFF 與 AUTO 仍受理。
+    bool allowManualOn=true;
     const SoilProfile soil;
     Session(Runtime<Store>& r,Identity id,SoilProfile profile={}):app(r),cfg(id),soil(profile) {}
     std::string will() {
@@ -265,6 +267,7 @@ public:
                     pending={};
                 } else if (!schedule) {
                     receipt=ledger.check(order,now,command);
+                    if (!allowManualOn && command.op==Operation::On) command={};
                     // 無法安全辨認後續交易時不得繼續維持亮燈。
                     if (!std::strcmp(receipt->reason,"LEDGER_FULL")) app.inhibit();
                 }
@@ -315,6 +318,10 @@ public:
         reconcile(count);
         for (unsigned i=0;i<count;++i) {
             auto& t=steps[i];
+            // 驅動拒絕時動作從未生效，直接以失敗結案，不留下契約不收的 REQUESTED。
+            if (!success && !std::strcmp(t.phase,"REQUESTED")) {
+                t.phase="FAILED"; t.severity="WARNING"; t.reason="DRIVER_REJECTED";
+            }
             JsonDocument j;
             common(j,Kind::Event);
             detail(j,plan);
@@ -327,7 +334,8 @@ public:
             bool lamp=!std::strcmp(t.type,"LAMP_ON") || !std::strcmp(t.type,"LAMP_OFF");
             if (lamp) {
                 if (t.revision==1) actionId=receipt && app.decision().command_accepted?receipt->order.id:"";
-                j["lamp_command"]=!std::strcmp(t.type,"LAMP_ON")?"ON":"OFF";
+                // 失敗時可能已切回保護關閉，保留 common 寫入的實際命令。
+                if (std::strcmp(t.phase,"FAILED")) j["lamp_command"]=!std::strcmp(t.type,"LAMP_ON")?"ON":"OFF";
             }
             if (lamp && !actionId.empty()) j["command_id"]=actionId;
             else j["command_id"]=nullptr;

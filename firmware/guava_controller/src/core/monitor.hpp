@@ -92,6 +92,9 @@ public:
     template<class Emit>
     Decision update(Input& i, const Policy& policy, const FeedbackPolicy& limits, Emit emit) {
         const bool previous=state_.on;
+        // 只用於事件原因。開燈前低光早已成立，代表最後補齊的條件是日落時段。
+        const bool was_dark=state_.low_confirmed;
+        const bool was_manual=state_.manual!=Operation::None;
         const bool bad_limits=limits.timeout_s<=0 || limits.max_age_s<=0;
         // 唯讀站沒有 OFF 光學證據，不能偽造 Off 或解除既有鎖。
         if (i.no_output) i.frame.feedback=Feedback::Unknown;
@@ -166,7 +169,9 @@ public:
                 (state_.faults & Schedule)?"NO_USABLE_PAIR":
                 state_.manual!=Operation::None?"MANUAL":
                 state_.ambient_failed?"CWA_S0":
-                result.on?"DARK_CONFIRMED":state_.high_confirmed?"BRIGHT_CONFIRMED":"AUTO_OFF";
+                result.on?(was_dark?"SUNSET_REACHED":"DARK_CONFIRMED"):
+                state_.high_confirmed?"BRIGHT_CONFIRMED":
+                state_.closed?"CUTOFF_REACHED":was_manual?"MANUAL_ENDED":"AUTO_OFF";
             emit(Transition{action_,result.on?"LAMP_ON":"LAMP_OFF","REQUESTED","INFO",why,1});
         }
         return result;
