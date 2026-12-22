@@ -54,7 +54,7 @@ class DemoConfig(unittest.TestCase):
         import json
         relay = json.loads(t.TEMPLATE.read_text("utf8"))["demo"]
         self.assertIs(relay["relay_active_low"], False)
-        self.assertIsNone(relay["relay_in_idle_mv"])      # 尚未量測，不得代填
+        self.assertEqual(relay["relay_in_idle_mv"], 0)     # A 12/22 指針電表約 0 V，12/23 複量
         self.assertIn("d.relayActiveLow=false;", t.header(self.good))
         # 跳帽在 L 時的典型組合，兩欄各自都要擋。
         self.good["demo"].update(relay_active_low=True)
