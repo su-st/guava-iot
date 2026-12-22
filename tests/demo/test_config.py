@@ -46,9 +46,19 @@ class DemoConfig(unittest.TestCase):
             for v in values:
                 self.reject(["demo", "lamp", key], v)
         for key, values in dict(approved_config=["station-x", "sim-x"], clock_ttl=[10800], isolated=[False],
-                                source=["simulation"], broker=["mqtt://192.168.1.2:1883"]).items():
+                                ttl=[29], lease=[599], source=["simulation"], broker=["mqtt://192.168.1.2:1883"]).items():
             for v in values:
                 self.reject(["station", key], v)
+
+    def test_manual_gate(self):
+        self.assertIn("d.manualOn=false; d.manualMaxS=0;", t.header(self.good))
+        self.reject(["demo", "manual_on"], True)                 # 第一階段未通過
+        self.good["demo"].update(phase1_passed=True, manual_on=True, manual_max_s=120)
+        t.validate(self.good, STAMP)
+        self.assertIn("d.manualOn=true; d.manualMaxS=120;", t.header(self.good))
+        self.reject(["demo", "phase1_passed"], False)
+        for v in (0, 29, 591, 901, 60.0, None):                  # 上限 600 秒，須先到期再談鎖定
+            self.reject(["demo", "manual_max_s"], v)
 
     def test_header_has_no_plain_secret(self):
         text = t.header(self.good)

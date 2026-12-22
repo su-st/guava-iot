@@ -8,6 +8,8 @@ struct Demo {
     Station station{};
     DemoGate gate{};
     bool relayActiveLow=false;
-    bool manualOn=false; // 第二階段 R7 才開啟
+    // 第二階段 R7。預設關閉，第一階段實拍通過後才由設定開啟。
+    bool manualOn=false;
+    int64_t manualMaxS=0; // 單次手動 ON 上限秒數，到期回 AUTO
 };
 }

@@ -20,7 +20,11 @@
 
 - MQTT 契約欄位未改，仍為 v1.1，只新增 `decision_reason` 的字串值。
 - 遙測保留土壤原始 ADC、DHT11 溫度與濕度。土壤未校正，不給百分比。
-- R7：`manual_on=false` 時網頁 ON 回 `REJECTED/POLICY`，OFF 與 AUTO 可用。第二階段改為 `true` 重建即可，離線測試已涵蓋。手動 ON 仍需在夜間且環境光感測有效。
+- R7：預設 `manual_on=false`，網頁 ON 回 `REJECTED/MANUAL_DISABLED`，OFF 與 AUTO 可用。
+- 第二階段：設定 `phase1_passed=true`、`manual_on=true` 及 `manual_max_s`（30 秒以上，至少比 `max_on_s` 少 10 秒）後重新建置，並另行核准燒錄。`phase1_passed` 由 D 確認實拍通過後填寫。
+- 手動 ON 只限夜間，到期自動回 AUTO。先前已連續亮燈的時間會從額度扣除，不足就拒絕，避免碰到單次上限而鎖定。
+- 安全鎖定、時間無效、感測故障、無有效排程、手動 OFF 期間都拒絕手動 ON，並在 ACK 寫明原因。停機鎖定時也會回 `SAFETY_LOCK`。
+- 手動中拔除環境光感測器，會在確認故障後（約 `suspect_s` 秒）結束手動並改由 S0 控制。
 - 限制：遮光到讀值飽和（4095）會被視為感測故障，走 S0 而不是正常開燈。拍攝正常開燈時不要完全封死感測器。
 
 ## 安全界線
@@ -62,7 +66,7 @@
 3. 通知改用 `merge.py --d-build node-red/notify/line_test.cjs --boot <裝置 boot>` 重組，保留 D 的子流程 ID。**裝置每次重新上電 boot 都會變，平台可信 boot 與通知都要重組**，拍攝前上電一次後就不要再重置。
 4. 事件頁依上表顯示觸發原因。通知結果多了 `trigger` 欄，`status` 為 `LINE_TEST`。
 5. Node-RED 啟動時能讀到環境變數 `GUAVA_LINE_TEST_TOKEN`、`GUAVA_LINE_TEST_TO`。由 D 在本機輸入，C 不經手，不寫入檔案。
-6. 第二階段：`--allow-command` 與手動頁，等自動開關和拔線備援實拍通過後再開。
+6. 第二階段：等自動開關和拔線備援實拍通過後再開，要改的項目見 [D_demo_manual_C.md](D_demo_manual_C.md)。
 
 ## D 操作
 
@@ -89,4 +93,4 @@ LINE：權杖與收件者只從環境變數讀取。收件者必須是單一使�
 
 對應需求：本版程式直接涵蓋 R3、R4、R6（T02～T05、T08、T09、T16），以及 R1 遙測和 R7 的裝置端介面。老師規定的 R1～R8 仍全部要交，其中 R2、R5 靠 B 的日照比對與三日以上校正（A 原板錄製），R8 靠 C 的時數統計與 A 量的 LED 功率，本版沒有完成它們。回退：停用本分支即可，其他分支未改。
 
-AI 紀錄：Claude Code（Opus 5.6），用途為展示版程式、測試與本文件。關鍵提示為組長 12/22 的展示版核准與三項決定。人工複核：待 D 組長填寫。
+AI 紀錄：Claude Code（Opus 5.6），用途為展示版程式、測試與本文件。關鍵提示為組長 12/22 的展示版核准、三項決定及第二階段手動控制條件。人工複核：待 D 組長填寫。

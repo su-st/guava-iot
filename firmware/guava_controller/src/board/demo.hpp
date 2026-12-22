@@ -1,6 +1,7 @@
 #pragma once
 #include "session.hpp"
 #include <hardware_adapter.hpp>
+#include <algorithm>
 
 namespace guava::board {
 // 有人看管、只接低壓 LED 的展示站專用。正式站與唯讀站一律沿用 BenchHardware，不得引用此檔。
@@ -44,6 +45,12 @@ public:
     }
     Feedback tick(int64_t ms) override { return stamp>=0 && stamp==ms ? last : Feedback::Unknown; }
     void render(const View& view) override { adapter.render(view); }
+    // 本輪可受理的手動 ON 秒數。先扣除已連續亮燈時間並留餘裕，讓租期一定早於上限鎖定到期。
+    static constexpr int64_t marginS=5;
+    int64_t manualSeconds(int64_t ms,int64_t cap) const {
+        const auto left=(gate.maxOnMs-(litSince>=0?ms-litSince:0))/1000-marginS;
+        return std::max<int64_t>(0,std::min(cap,left));
+    }
     // 由主迴圈每輪檢查。成立即呼叫 Runtime::inhibit()，關燈並鎖到重新上電。
     bool overtime(int64_t ms) const { return litSince>=0 && ms-litSince>=gate.maxOnMs; }
 };

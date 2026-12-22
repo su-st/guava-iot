@@ -26,7 +26,12 @@ for word in ("觸發 日落", "觸發 光照", "觸發 備援", "環境光照感
     assert any(word in t for t in texts), word
 assert all(t.startswith("【實測展示・") for v in result.values() for t in v)
 assert sum("環境光照感測異常\n" in t for t in texts) == 1 and sum("環境光照感測異常已解除" in t for t in texts) == 1
-assert any("觸發 手動" in t for t in result["manual"]) and any("觸發 日落（夜間時段結束）" in t for t in result["cutoff"])
+assert any("開燈已由光學回饋確認" in t and "觸發 手動" in t for t in result["manual"])
+assert any("觸發 手動（返回自動）" in t for t in result["manual"])
+# 手動開燈未亮與燈具鎖定同輪發生，依既有規則只推一則。
+assert sum("燈具回饋異常" in t for t in result["manuallock"]) == 1
+assert any("觸發 手動" in t for t in result["manualoff"])
+assert any("觸發 日落（夜間時段結束）" in t for t in result["cutoff"])
 # 鎖定後的失敗事件曾因 lamp_command 仍為 ON 被契約拒收。
 failed = [m for v in events.values() for m in v if m["event_type"] == "LAMP_ON" and m["phase"] == "FAILED"]
 assert {m["decision_reason"] for m in failed} >= {"FEEDBACK_MISMATCH", "DRIVER_REJECTED"}

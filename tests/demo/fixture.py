@@ -17,7 +17,7 @@ def config(now):
         feedback_age=3, adc_ms=200, dht_ms=2500, adc_age=1500, dht_age=6000, gap_s=5, recovery_samples=5)
     c["demo"].update(supervised=True, low_voltage_led_only=True, relay_contact="NO", relay_coil_v=5,
         relay_active_low=True, relay_in_idle_mv=3200, external_off_resistor=True, boot_trials=20, boot_glitches=0,
-        max_on_s=600, soil_probe="capacitive_v12", dark_s=20, bright_s=10, suspect_s=3, sunrise_margin_s=1800,
+        max_on_s=600, phase1_passed=False, manual_on=False, manual_max_s=0, soil_probe="capacitive_v12", dark_s=20, bright_s=10, suspect_s=3, sunrise_margin_s=1800,
         ambient=dict(disconnected_max=205, valid_min=250, bright_raw=2200, dark_raw=3200, valid_max=4095),
         lamp=dict(shielded=True, disconnected_max=443, on_min=800, on_max=1600, off_min=2400, off_max=3900,
                   settle_ms=300, max_gap_ms=1500, samples=3))

@@ -35,7 +35,7 @@ HardwareAdapter* inputs=nullptr;
 DemoHardware* hardware=nullptr;
 Runtime<MemoryStore>* app=nullptr;
 Session<MemoryStore>* session=nullptr;
-int64_t previous=-1,report=-1;
+int64_t previous=-1,report=-1,manualMaxS=0;
 char fieldBoot[40]{};
 bool overtimeLogged=false;
 void fieldSample(const Sample& s) {
@@ -77,9 +77,10 @@ void setup() {
         (unsigned long)esp_random(),(unsigned long)esp_random(),(unsigned long)esp_random());
     lab.identity.deviceBoot=fieldBoot;
     static Session<MemoryStore> engine(runtime,lab.identity,cfg.soil);
-    engine.allowManualOn=demo->manualOn;
-    Serial.printf("boot=%s reset=%d SUPERVISED_DEMO lock=RAM manual_on=%d\n",
-        fieldBoot,int(esp_reset_reason()),demo->manualOn);
+    engine.manual={demo->manualOn && demo->manualMaxS>0,0,true};
+    manualMaxS=demo->manualMaxS;
+    Serial.printf("boot=%s reset=%d SUPERVISED_DEMO lock=RAM manual_on=%d manual_max=%lld\n",
+        fieldBoot,int(esp_reset_reason()),engine.manual.allowOn,manualMaxS);
     if (!network.begin(lab,engine.will())) Serial.println("NETWORK_DISABLED");
     inputs=&acq; hardware=&output; app=&runtime; session=&engine;
     // 主迴圈停止超過 SDK 設定的 5 秒即重置，GPIO25 回到高阻，由外部電阻關燈。
@@ -98,6 +99,7 @@ void loop() {
     if (previous>=0 && ms-previous<100) { delay(1); return; }
     previous=ms;
     const auto sync=network.poll(ms);
+    session->manual.limitS=hardware->manualSeconds(ms,manualMaxS);
     network.receive([&](const Incoming* in) {
         session->tick(ms,sync,network.ready(),in,[](Kind k,const std::string& body) {
             if (k==Kind::Event) Serial.printf("EVENT %s\n",body.c_str()); // 送出時同步留在序列紀錄

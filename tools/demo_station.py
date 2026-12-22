@@ -51,7 +51,14 @@ def validate(cfg, now):
     require(whole(d["boot_trials"], 20, 10000), "boot_trials")
     require(whole(d["boot_glitches"], 0, 0), "boot_glitches")
     require(whole(d["max_on_s"], 30, 1800), "max_on_s")
-    require(type(d["manual_on"]) is bool, "manual_on")
+    # C 的命令期限固定 30 秒、手動 OFF 租期 600 秒。站台上限較小時會整包丟棄且沒有 ACK。
+    require(s["ttl"] >= 30, "ttl")
+    require(s["lease"] >= 600, "lease")
+    require(type(d["phase1_passed"]) is bool, "phase1_passed")
+    require(type(d["manual_on"]) is bool and (not d["manual_on"] or d["phase1_passed"]), "manual_on")
+    require(whole(d["manual_max_s"], 0, 900), "manual_max_s")
+    # 手動須先到期回 AUTO，不能先碰到單次亮燈上限而鎖定。
+    require(not d["manual_on"] or 30 <= d["manual_max_s"] <= min(s["lease"], d["max_on_s"] - 10), "manual_max_s")
     require(d["soil_probe"] in PROBES, "soil_probe")
     require(whole(d["dark_s"], 10, 600) and whole(d["bright_s"], 5, 600), "light_time")
     require(whole(d["suspect_s"], 2, s["gap_s"]), "suspect_s")
@@ -102,7 +109,7 @@ inline const Demo* localDemo() {{
     d.gate.supervised={b(d['supervised'])}; d.gate.lowVoltageOnly={b(d['low_voltage_led_only'])};
     d.gate.bootOffVerified={b(d['boot_trials'] >= 20 and d['boot_glitches'] == 0)};
     d.gate.maxOnMs={d['max_on_s']}*1000LL;
-    d.relayActiveLow={b(d['relay_active_low'])}; d.manualOn={b(d['manual_on'])};
+    d.relayActiveLow={b(d['relay_active_low'])}; d.manualOn={b(d['manual_on'])}; d.manualMaxS={d['manual_max_s']};
     return &d;
 }}
 """
@@ -150,6 +157,7 @@ def main(args):
     cfg = json.loads(CONFIG.read_text("utf-8-sig"), object_pairs_hook=base.unique)
     validate(cfg, int(time.time()))
     print("展示站設定格式通過。未確認實板，也不代表核准燒錄")
+    print("網頁手動 ON", f"開啟，單次最長 {cfg['demo']['manual_max_s']} 秒（交 C）" if cfg["demo"]["manual_on"] else "關閉")
     print("排程門檻（交 B）", json.dumps(threshold(cfg["demo"])))
     if args[0] == "schedule":
         start, stop = schedule(cfg, Path(args[1]).read_bytes(), datetime.now(TPE))

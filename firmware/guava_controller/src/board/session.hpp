@@ -62,6 +62,12 @@ struct Incoming {
     const char* bytes;
     int size,retain;
 };
+// 網頁手動 ON 的附加限制。預設值沿用原行為，展示站另行設定。OFF 與 AUTO 不受影響。
+struct ManualPolicy {
+    bool allowOn=true;
+    int64_t limitS=-1;   // 發令到租期終點的上限秒數，負值不另限
+    bool explain=false;  // 以具體原因取代 POLICY，供網頁說明
+};
 template<class Store>
 class Session {
     Runtime<Store>& app;
@@ -148,6 +154,19 @@ class Session {
         unsigned n=0;
         app.active([&](uint64_t id){ if(n<live) previous[n++]=id; });
     }
+    // 只解釋核心已作出的拒絕，不參與判斷。
+    const char* refusal(Operation op,int64_t now) const {
+        const auto& s=app.state();
+        if (s.locked) return "SAFETY_LOCK";
+        if (!now) return "TIME";
+        if (s.faults & Schedule) return "NO_SCHEDULE";
+        if (op!=Operation::On) return "POLICY";
+        if (s.ambient_failed || s.effective!=Health::Valid) return "AMBIENT_FAULT";
+        if (s.manual==Operation::Off) return "MANUAL_OFF_ACTIVE";
+        const auto plan=app.plan();
+        const auto& w=plan.field.usable(now)?plan.field:plan.cwa;
+        return s.closed || !w.contains(now)?"NOT_NIGHT":"POLICY";
+    }
     std::string actionId;
     std::string eventId(uint64_t n) const {
         return "esp01-"+cfg.deviceBoot+"-"+std::to_string(n);
@@ -223,8 +242,7 @@ class Session {
 public:
     unsigned queued() const { return waiting; }
     unsigned dropped=0,invalid=0;
-    // 預設沿用原行為。展示第一階段設為 false，網頁 ON 只回 REJECTED／POLICY，OFF 與 AUTO 仍受理。
-    bool allowManualOn=true;
+    ManualPolicy manual{};
     const SoilProfile soil;
     Session(Runtime<Store>& r,Identity id,SoilProfile profile={}):app(r),cfg(id),soil(profile) {}
     std::string will() {
@@ -249,7 +267,9 @@ public:
         bool schedule=retry || (rx && rx->kind==Kind::Schedule);
         if (schedule) pending={};
         auto before=app.version();
+        bool seen=false;
         auto next=[&](int64_t now) {
+            seen=true;
             if (schedule && !now) {
                 // 校時前只暫存一份排程，命令絕不延後執行。
                 if (rx && online && rx->bytes && rx->size>0 && rx->size<=4096) {
@@ -267,7 +287,11 @@ public:
                     pending={};
                 } else if (!schedule) {
                     receipt=ledger.check(order,now,command);
-                    if (!allowManualOn && command.op==Operation::On) command={};
+                    if (command.op==Operation::On) {
+                        const char* why=!manual.allowOn?"MANUAL_DISABLED":
+                            manual.limitS>=0 && order.cmd.lease-order.sent>manual.limitS?"LEASE_LIMIT":nullptr;
+                        if (why) { command={}; receipt->reason=manual.explain?why:"POLICY"; }
+                    }
                     // 無法安全辨認後續交易時不得繼續維持亮燈。
                     if (!std::strcmp(receipt->reason,"LEDGER_FULL")) app.inhibit();
                 }
@@ -279,6 +303,15 @@ public:
             if (count<16) steps[count++]=t;
             else ++dropped;
         },next);
+        if (!seen && online && rx && rx->kind==Kind::Command) {
+            // 停機鎖定時不進入控制，仍須明確拒絕，不能讓網頁只看到逾時。
+            Order order;
+            Command unused{};
+            if (decode(rx->kind,rx->bytes,rx->size,rx->retain,cfg,0,pending,order)) {
+                receipt=ledger.check(order,0,unused);
+                if (!std::strcmp(receipt->reason,"TIME")) receipt->reason="SAFETY_LOCK";
+            } else ++invalid;
+        }
         if (schedule && pending.updated && app.version()==before) ++invalid;
         const auto now=app.time();
         const auto plan=app.plan();
@@ -301,7 +334,7 @@ public:
                 if (!success) { r.result="FAILED"; r.reason="DRIVER"; }
                 else if (app.decision().command_accepted) {
                     r.result="APPLIED"; r.reason="TARGET_SET";
-                }
+                } else if (manual.explain) r.reason=refusal(command.op,app.time());
             }
             if (command.op!=Operation::None || !std::strcmp(r.result,"REJECTED")) {
                 r.manual=app.state().manual!=Operation::None;
