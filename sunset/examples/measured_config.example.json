@@ -1,0 +1,14 @@
+{
+  "device_id": "esp01",
+  "site_id": null,
+  "host_boot": null,
+  "county": null,
+  "config_version": null,
+  "seq": null,
+  "schedule_version": null,
+  "on_below": null,
+  "off_above": null,
+  "valid_min": null,
+  "valid_max": null,
+  "valid_until": null
+}

@@ -1,12 +1,16 @@
 
-"""日照排程及 R5 校正，目前僅支援離線模擬。"""
+"""日照排程及 R5 校正：離線模擬與 CWA 展示實測檔案。"""
 
 import argparse
-from datetime import timedelta
+import json
+from datetime import date, timedelta
 from pathlib import Path
+
+from jsonschema.exceptions import ValidationError
 
 from contracts.v1.validate import BASE, SIM, Receiver, encode, time
 from sunset.compare import compare_day
+from sunset.measured_schedule import build_measured_schedule
 from sunset.calibration import (
     select_training_offsets,
     predict_calibration
@@ -35,9 +39,28 @@ def build_schedule(
     observations,
     *,
     session_id=None,
-    cutoff=None
+    cutoff=None,
+    measured_config=None,
+    target_date=None,
+    now=None
 ):
     """產生三日排程及校正結果，保留失效原因。"""
+
+    if measured_config is not None:
+        if (
+            path is not None or site is not None or observations
+            or session_id or cutoff is not None
+        ):
+            raise ValueError("展示實測排程不可混入模擬樣板、場域計算或校正資料")
+        return build_measured_schedule(
+            official_records,
+            target_date=target_date,
+            config=measured_config,
+            now=now
+        )
+
+    if target_date is not None or now is not None:
+        raise ValueError("模擬排程維持原本固定時間")
 
     if observations and not session_id:
         raise ValueError("有觀測資料時必須指定量測場次")
@@ -45,7 +68,7 @@ def build_schedule(
     message = generate(path)
 
     if message["data_source"] != "simulation":
-        raise ValueError("目前只允許模擬排程")
+        raise ValueError("此入口僅接受模擬；實測須明確提供 measured_config")
 
     if site.get("site_id") != message["site_id"]:
         raise ValueError("場域識別不一致")
@@ -183,14 +206,45 @@ def calculate(
     return message
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser()
-
-    parser.add_argument(
-        "--fixture",
-        default=DEFAULT_FIXTURE
-    )
-
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fixture", help="既有模擬樣板驗證")
+    mode.add_argument("--measured-config", help="C/D 核定的本機實測設定 JSON")
+    parser.add_argument("--date", help="實測目標日 YYYY-MM-DD（臺灣當日）")
+    parser.add_argument("--cwa-file", help="官方 A-B0062-001 原始 JSON")
+    parser.add_argument("--output", help="實測排程輸出路徑（不得覆蓋）")
     args = parser.parse_args()
 
-    print(encode(generate(args.fixture)).decode())
+    if args.measured_config is None:
+        if args.date or args.cwa_file or args.output:
+            parser.error("實測參數須搭配 --measured-config")
+        print(encode(generate(args.fixture or DEFAULT_FIXTURE)).decode())
+        return
+
+    if not (args.date and args.cwa_file and args.output):
+        parser.error("實測模式必須指定 --date、--cwa-file、--output")
+
+    try:
+        config = json.loads(
+            Path(args.measured_config).read_text(encoding="utf-8-sig")
+        )
+        payload = json.loads(
+            Path(args.cwa_file).read_text(encoding="utf-8-sig")
+        )
+        message, _ = build_schedule(
+            None, None, payload, [],
+            measured_config=config,
+            target_date=date.fromisoformat(args.date)
+        )
+        # 驗證全部通過後才建立檔案，不覆蓋已交付版本。
+        with Path(args.output).open("xb") as stream:
+            stream.write(encode(message) + b"\n")
+    except (ValueError, TypeError, OSError, ValidationError) as error:
+        parser.exit(2, f"Measured schedule rejected: {error}\n")
+
+    print("Measured schedule JSON OK; pending D validation")
+
+
+if __name__ == "__main__":
+    main()
