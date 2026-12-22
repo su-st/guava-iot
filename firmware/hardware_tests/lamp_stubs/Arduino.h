@@ -3,6 +3,7 @@
 #define HIGH 1
 #define LOW 0
 #define OUTPUT 1
+#define INPUT 0
 // 桌面測試專用，紀錄輸出呼叫；不是 Arduino SDK。
 namespace lamp_stub {
 struct Call { char kind; int pin; int value; };

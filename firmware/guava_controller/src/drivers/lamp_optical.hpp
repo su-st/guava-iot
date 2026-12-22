@@ -14,6 +14,10 @@ struct OpticalProfile {
     float off_min = -1, off_max = -1;
     int64_t settle_ms = -1, max_age_ms = 0, max_pair_skew_ms = -1, max_gap_ms = 0;
     unsigned required_samples = 0;
+    // 只有燈旁感測器與 LED 以不透光套管罩在一起時才可啟用，亮滅判定不再要求環境光有效。
+    // 必須同時提供實測的拔線最高讀值，兩個 lamp 區間都要高於它，避免把拔線當成亮燈。
+    bool ambient_independent = false;
+    float disconnected_max = -1;
 };
 
 class LampOptical {
@@ -51,8 +55,11 @@ public:
 
     bool profileValid() const {
         const auto& p = profile_;
-        return p.approved && p.adc_max > 0 &&
-               band(p.ambient_min, p.ambient_max) && band(p.on_min, p.on_max) &&
+        const bool reference = p.ambient_independent ?
+            std::isfinite(p.disconnected_max) && p.disconnected_max >= 0 &&
+                p.on_min > p.disconnected_max && p.off_min > p.disconnected_max :
+            band(p.ambient_min, p.ambient_max);
+        return p.approved && p.adc_max > 0 && reference && band(p.on_min, p.on_max) &&
                band(p.off_min, p.off_max) &&
                (p.on_max < p.off_min || p.off_max < p.on_min) &&
                p.settle_ms >= 0 && p.max_age_ms > 0 && p.max_gap_ms > 0 &&
@@ -72,17 +79,21 @@ public:
         if (now - command_ms_ < p.settle_ms) return invalidate(Feedback::Pending);
         const auto& a = raw.ambient;
         const auto& l = raw.lamp;
-        if (!sampleOK(a, checked.ambient, now) || !sampleOK(l, checked.lamp, now))
+        const bool paired = !p.ambient_independent;
+        if ((paired && !sampleOK(a, checked.ambient, now)) || !sampleOK(l, checked.lamp, now))
             return invalidate();
-        const auto skew = a.sampled_ms >= l.sampled_ms ?
-                          a.sampled_ms - l.sampled_ms : l.sampled_ms - a.sampled_ms;
-        if (skew > p.max_pair_skew_ms) return invalidate();
-        if (a.sampled_ms < last_ambient_ms_ || l.sampled_ms < last_lamp_ms_)
-            return invalidate();
-        if (a.sampled_ms == last_ambient_ms_ || l.sampled_ms == last_lamp_ms_) {
+        if (paired) {
+            const auto skew = a.sampled_ms >= l.sampled_ms ?
+                              a.sampled_ms - l.sampled_ms : l.sampled_ms - a.sampled_ms;
+            if (skew > p.max_pair_skew_ms || a.sampled_ms < last_ambient_ms_) return invalidate();
+        }
+        if (l.sampled_ms < last_lamp_ms_) return invalidate();
+        const bool same_lamp = l.sampled_ms == last_lamp_ms_;
+        const bool same_ambient = paired && a.sampled_ms == last_ambient_ms_;
+        if (same_lamp || same_ambient) {
             // 相同樣本不增加持續計數。同戳卻改值或半套更新均不確認。
-            if (a.sampled_ms == last_ambient_ms_ && l.sampled_ms == last_lamp_ms_ &&
-                a.value == last_ambient_ && l.value == last_lamp_) return result_;
+            if (same_lamp && l.value == last_lamp_ &&
+                (!paired || (same_ambient && a.value == last_ambient_))) return result_;
             return invalidate();
         }
         const auto gap = last_lamp_ms_ < 0 ? 0 : l.sampled_ms - last_lamp_ms_;
@@ -90,7 +101,7 @@ public:
         last_lamp_ms_ = l.sampled_ms;
         last_ambient_ = a.value;
         last_lamp_ = l.value;
-        if (!inside(a.value, p.ambient_min, p.ambient_max)) return invalidate();
+        if (paired && !inside(a.value, p.ambient_min, p.ambient_max)) return invalidate();
         Feedback evidence = Feedback::Unknown;
         if (inside(l.value, p.on_min, p.on_max)) evidence = Feedback::On;
         else if (inside(l.value, p.off_min, p.off_max)) evidence = Feedback::Off;
