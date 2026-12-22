@@ -81,24 +81,33 @@ void fullLedger(const Incoming& scheduleRx,const std::string& original,Identity 
     Runtime<MemoryStore> app(hw,mem,{now-1,now+86400,300,2},{0,-1},board_test::policy,{4,2});
     Session<MemoryStore> session(app,cfg);
     assert(app.begin());
-    auto send=[](Kind,const std::string&){return true;};
-    for (int n=0;n<=49;++n) {
+    // 128 筆 ON 之後：第 129 筆 ON 只被拒絕，第 130 筆 OFF 與第 131 筆 AUTO 仍受理。
+    std::string ack;
+    auto send=[&](Kind k,const std::string& b){ if (k==Kind::Ack) ack=b; return true; };
+    for (int n=0;n<=131;++n) {
         hw.injected.ambient={100,Health::Valid,n*1000};
         hw.injected.lamp={100,Health::Valid,n*1000};
-        hw.injected.feedback=n>=2?Feedback::On:Feedback::Off;
+        hw.injected.feedback=hw.requested?Feedback::On:Feedback::Off;
         JsonDocument doc;
         assert(!deserializeJson(doc,original));
+        doc["timestamp"]=iso(now+n); doc["expires_at"]=iso(now+n+30); doc["lease_until"]=iso(now+n+300);
         doc["command_seq"]=n;
         doc["command_id"]="load-"+std::to_string(n);
-        doc["operation"]=n==49?"OFF":"ON";
+        doc["operation"]=n==130?"OFF":n==131?"AUTO":"ON";
+        if (n==131) doc["lease_until"]=nullptr;
         std::string raw;
         serializeJson(doc,raw);
         Incoming rx{Kind::Command,raw.data(),int(raw.size()),0};
-        assert(session.tick(n*1000,n?0:now,true,n?&rx:&scheduleRx,send)==(n!=49));
-        if (n==48) assert(hw.requested);
+        assert(session.tick(n*1000,n?0:now,true,n?&rx:&scheduleRx,send));
+        if (n==128) assert(hw.requested);
+        if (n==129) assert(hw.requested && ack.find("LEDGER_FULL")!=std::string::npos);
+        if (n==130) {
+            assert(!hw.requested && ack.find("APPLIED")!=std::string::npos && app.state().manual==Operation::Off);
+            ack.clear();
+            assert(session.tick(n*1000,0,true,&rx,send) && ack.find("APPLIED")!=std::string::npos); // QoS1 重送回原結果
+        }
     }
-    assert(!hw.requested && app.blocked());
-    assert(app.frame().ambient.health!=Health::Valid && app.frame().lamp.health!=Health::Valid);
+    assert(!app.blocked() && app.state().manual==Operation::None && ack.find("APPLIED")!=std::string::npos);
 }
 std::string read(const char* file) {
     std::ifstream stream(file);

@@ -33,7 +33,7 @@ class DemoConfig(unittest.TestCase):
     def test_rejects(self):
         for key, values in dict(supervised=[False, 1], low_voltage_led_only=[False], relay_gpio=[18, 25.0],
                 relay_contact=["NC", ""], relay_coil_v=[12, 5.0], relay_active_low=[None, 0],
-                relay_in_idle_mv=[None, 3301, 5000], external_off_resistor=[False], boot_trials=[19],
+                relay_in_idle_mv=[None, 3301, 5000, 0, 1999], external_off_resistor=[False], boot_trials=[19],
                 boot_glitches=[None, 1], max_on_s=[0, 1801], manual_on=[None], soil_probe=[""],
                 dark_s=[9], bright_s=[0], suspect_s=[1, 6], sunrise_margin_s=[-1], extra=[1]).items():
             for v in values:
@@ -46,9 +46,21 @@ class DemoConfig(unittest.TestCase):
             for v in values:
                 self.reject(["demo", "lamp", key], v)
         for key, values in dict(approved_config=["station-x", "sim-x"], clock_ttl=[10800], isolated=[False],
-                                ttl=[29], lease=[599], source=["simulation"], broker=["mqtt://192.168.1.2:1883"]).items():
+                                feedback_timeout=[11, 600], max_jump=[0, 1, 11], ttl=[29], lease=[599], source=["simulation"], broker=["mqtt://192.168.1.2:1883"]).items():
             for v in values:
                 self.reject(["station", key], v)
+
+    def test_relay_polarity(self):
+        # 高電位觸發時，空接應接近 0。與低電位觸發的範圍不重疊，填反必定被拒。
+        self.good["demo"].update(relay_active_low=False, relay_in_idle_mv=100)
+        t.validate(self.good, STAMP)
+        for v in (801, 2000, 3300):
+            self.reject(["demo", "relay_in_idle_mv"], v)
+        self.reject(["demo", "relay_active_low"], True)
+
+    def test_default_feedback_timeout(self):
+        import json
+        self.assertEqual(json.loads(t.TEMPLATE.read_text("utf8"))["station"]["feedback_timeout"], 5)
 
     def test_manual_gate(self):
         self.assertIn("d.manualOn=false; d.manualMaxS=0;", t.header(self.good))

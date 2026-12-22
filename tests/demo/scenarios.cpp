@@ -12,6 +12,7 @@ int64_t T=0;
 int64_t mono() { return T; }
 int failures=0;
 std::string plan;
+void check_(bool ok,const char* what) { if (!ok) { ++failures; std::cerr<<"FAIL "<<what<<"\n"; } }
 constexpr int64_t sunset=1797931140;  // 2026-12-22T17:19:00+08:00
 constexpr int64_t sunrise=1797978900; // 2026-12-23T06:35:00+08:00
 constexpr int margin=1800;
@@ -19,19 +20,26 @@ constexpr int margin=1800;
 struct World final : SensorSource {
     float ambient=1800, dark=3300, bright=1200;
     bool ambientIn=true, lampIn=true, broken=false;
+    bool inverted=false; // 模組實際為高電位動作，設定卻填低電位。外部電阻使高阻時不動作
     int loose=0;
     bool pin() const {
         const auto& c=lamp_stub::calls;
         for (size_t i=c.size();i--;) if (c[i].kind=='W' && c[i].pin==25) return c[i].value==LOW; // 低電位動作
         return false;
     }
+    bool driven() const {
+        const auto& c=lamp_stub::calls;
+        for (size_t i=c.size();i--;) if (c[i].kind=='M') return c[i].value==OUTPUT;
+        return false;
+    }
+    bool lit() const { return driven() && !broken && pin()!=inverted; }
     int64_t nowMs() override { return T; }
     // A 的 T7 實測浮接範圍：環境端 0～205，燈旁端 103～443。
     Sample readAdc(AdcChannel c) override {
         loose=(loose+37)%206;
         float v=2100;
         if (c==AdcChannel::Ambient) v=ambientIn?ambient:loose;
-        if (c==AdcChannel::Lamp) v=!lampIn?103+loose:pin() && !broken?bright:dark;
+        if (c==AdcChannel::Lamp) v=!lampIn?103+loose:lit()?bright:dark;
         return {v,Health::Valid,T};
     }
     DhtSamples readDht() override { return {{25,Health::Valid,T},{60,Health::Valid,T}}; }
@@ -61,7 +69,7 @@ struct Rig {
     }
     bool mode(const char* want) const { return telemetry.find(std::string("\"mode\":\"")+want+"\"")!=std::string::npos; }
     bool online=true, first=true, sync=true, locked=false;
-    int64_t serial=0, cap=0;
+    int64_t serial=0, cap=0, syncNow=0;
     static OpticalProfile shielded() {
         OpticalProfile p{};
         p.approved=p.ambient_independent=true; p.adc_max=4095; p.disconnected_max=443;
@@ -69,11 +77,12 @@ struct Rig {
         p.settle_ms=300; p.max_age_ms=1500; p.max_pair_skew_ms=0; p.max_gap_ms=1500; p.required_samples=3;
         return p;
     }
+    static MemoryStore guarded(int reset) { MemoryStore m; m.guard.locked=!cleanStart(reset); return m; } // 與 main.cpp 相同
     static DemoGate allowed() { DemoGate g; g.supervised=g.lowVoltageOnly=g.bootOffVerified=true; g.maxOnMs=600000; return g; }
-    Rig(std::string n,int64_t at,DemoGate g=allowed(),int64_t manual=0)
+    Rig(std::string n,int64_t at,DemoGate g=allowed(),int64_t manual=0,int reset=powerOnReset)
         : name(std::move(n)),start(at),optics(shielded()),lamp(relay,mono,optics),
-          adapter(world,{4095,LightDirection::BrighterLower,1500,6000},{200,2500},lamp,screen),hw(adapter,g),
-          app(hw,store,{at-86400,at+864000,14400,2},{margin,-1},{0,0,20,10,5,600,5,3},{5,3}),
+          adapter(world,{4095,LightDirection::BrighterLower,1500,6000},{200,2500},lamp,screen),hw(adapter,g,optics),
+          store(guarded(reset)),app(hw,store,{at-86400,at+864000,14400,2},{margin,-1},{0,0,20,10,5,600,5,3},{5,3}),
           session(app,Identity{"dev-"+name,"demo-host",30,600,"demo-test"}) {
         T=0;
         lamp_stub::calls.clear();
@@ -95,7 +104,7 @@ struct Rig {
         if (hw.overtime(T)) app.inhibit();
         session.manual.limitS=hw.manualSeconds(T,cap); // 與 main.cpp 相同
         Incoming schedule{Kind::Schedule,plan.data(),int(plan.size()),1};
-        session.tick(T,first && sync?start:0,online,first?&schedule:in,[&](Kind k,const std::string& body) {
+        session.tick(T,first && sync?start:syncNow,online,first?&schedule:in,[&](Kind k,const std::string& body) {
             std::cout<<"PACKET "<<name<<" "<<now()<<" "<<route(k).topic<<" "<<body<<"\n";
             JsonDocument j;
             check(!deserializeJson(j,body),"JSON");
@@ -105,7 +114,9 @@ struct Rig {
                 j["phase"].as<const char*>()+"/"+j["decision_reason"].as<const char*>());
             return true;
         });
+        syncNow=0;
         first=false;
+        if (hw.litWhileLocked(T,app.blocked())) relay.release(); // 與 main.cpp 相同
         check(world.pin()==app.requested(),"腳位與目標一致");
         T+=100;
     }
@@ -336,6 +347,114 @@ void manualRefused() {
         s.check(!s.on() && s.ack=="REJECTED/SAFETY_LOCK","停機鎖定仍明確回覆拒絕");
     }
 }
+void polarity() {
+    for (int kind=0;kind<2;++kind) { // 0＝一般啟動，1＝異常重置後停在鎖定
+        Rig r("polarity"+std::to_string(kind),sunset-7200,Rig::allowed(),0,kind?6:powerOnReset);
+        r.world.inverted=true;
+        r.check(r.world.lit(),"極性填反時開機即亮");
+        r.run(10);
+        r.check(r.app.blocked() && r.relay.released() && !r.world.lit(),"鎖定後仍亮即改高阻熄燈");
+        r.world.ambientIn=false;
+        r.run(30);
+        r.check(!r.world.lit(),"高阻後不再驅動");
+    }
+    auto g=Rig::allowed();
+    g.maxOnMs=30000;
+    Rig s("polaritystop",sunset+600,g);
+    s.world.ambient=3400;
+    s.run(30);
+    s.check(s.on() && !s.relay.released(),"正常亮燈不誤觸發");
+    s.world.inverted=true; // 亮燈期間接線改變，停機後送 OFF 反而會亮
+    s.world.bright=s.world.dark=1200;
+    s.run(40);
+    s.check(s.app.blocked() && s.relay.released(),"停機鎖定後也能獨立判讀並改高阻");
+    Rig f("lockeddark",sunset+600);
+    f.world.ambient=3400; f.world.broken=true;
+    f.run(60);
+    f.check(f.app.blocked() && !f.relay.released(),"鎖定且燈已滅時維持主動 OFF");
+}
+void abnormalReset() {
+    for (int reason=0;reason<=10;++reason) {
+        Rig r("reset"+std::to_string(reason),sunset+600,Rig::allowed(),120,reason);
+        r.world.ambient=3400;
+        r.run(60);
+        const bool clean=reason==1 || reason==2;
+        r.check(r.on()==clean && r.app.blocked()!=clean,"只有正常上電才可開燈");
+        if (clean) continue;
+        r.check(r.has("LAMP_FAULT/FAILED/GUARD_LOCK_RESTORED"),"異常重置須通報");
+        for (auto op:{"ON","OFF","AUTO"}) { r.command(op,*op=='A'?0:60); r.run(1); }
+        r.world.ambientIn=false;
+        r.run(30);
+        bool ever=false;
+        for (auto& c:lamp_stub::calls) ever|=c.kind=='W' && c.value==LOW;
+        r.check(!ever && r.app.blocked(),"命令與備援都不能解除");
+    }
+}
+void resync() {
+    for (int d:{-2,-1,0,1,2}) {
+        Rig r("resync"+std::to_string(d+2),sunset+600);
+        r.world.ambient=3400;
+        r.run(60.5);
+        r.check(r.on(),"校時前亮燈");
+        r.syncNow=r.now()+d;
+        const auto before=r.app.time();
+        r.step();
+        r.check(r.on() && r.app.time()>=before && !r.app.timeRejected(),"小幅校時不倒退、不熄燈");
+        r.run(30);
+        r.check(r.on() && !r.has("TIME_FAULT/FAILED/CLOCK_INVALID"),"之後維持正常");
+    }
+    Rig r("rejected",sunset+600);
+    r.world.ambient=3400;
+    r.run(60);
+    r.syncNow=r.now()-10;
+    r.step();
+    r.check(!r.on() && r.app.timeRejected(),"超出容許即失效並要求重新校時");
+    r.syncNow=r.now();
+    r.step();
+    r.check(!r.app.timeRejected() && r.app.time()>0,"重新校時後恢復");
+    r.run(30);
+    r.check(r.on(),"恢復後可再開燈");
+    Resync q;
+    check_(!q.attempt(0),"未要求不重試");
+    q.request();
+    check_(q.attempt(5) && !q.attempt(6),"第一次立即");
+    q.request();
+    check_(!q.attempt(15004) && q.attempt(15005),"之後至少間隔 15 秒");
+}
+void skew() {
+    for (int d=0;d<=3;++d) for (const char* op:{"ON","OFF","AUTO"}) {
+        Rig r("skew"+std::to_string(d)+op,sunset+600,Rig::allowed(),120);
+        r.run(5);
+        r.start+=d;
+        r.command(op,*op=='A'?0:*op=='O' && op[1]=='N'?120:600); // OFF 用滿 max_lease
+        r.start-=d;
+        r.check(r.ack==(d<=2?"APPLIED/TARGET_SET":"REJECTED/TIME"),"命令只容許早 2 秒");
+        r.check(d>2 || *op=='A' || r.app.state().lease==r.app.time()+(op[1]=='N'?120:600),"租期長度不變");
+    }
+}
+void ledger() {
+    Rig r("ledger",sunset+600,Rig::allowed(),120);
+    r.run(5);
+    for (int i=0;i<128;++i) { r.command(i%2?"AUTO":"OFF",i%2?0:60); }
+    r.world.ambient=3400;
+    r.run(25);
+    r.check(r.on(),"用滿 128 筆仍可自動開燈");
+    r.command("ON",60);
+    r.check(r.ack=="REJECTED/LEDGER_FULL" && r.on() && !r.app.blocked(),"額滿只拒絕 ON");
+    r.command("OFF",60);
+    r.run(2);
+    r.check(!r.on() && r.ack=="APPLIED/TARGET_SET","額滿仍可 OFF");
+    r.resend();
+    r.check(r.ack=="APPLIED/TARGET_SET","額滿後重送回原結果");
+    const auto old=r.lastCommand;
+    r.command("AUTO",0);
+    r.check(r.ack=="APPLIED/TARGET_SET","額滿仍可 AUTO");
+    r.lastCommand=old;
+    r.resend();
+    r.check(r.ack=="REJECTED/SEQUENCE" && r.mode("AUTO"),"額滿後舊命令不可重放");
+    r.run(25);
+    r.check(r.on() && !r.app.blocked(),"之後自動仍正常");
+}
 void manualLimits() {
     Rig r("manualbudget",sunset+600,Rig::allowed(),120); // 單次亮燈上限 600 秒
     r.world.ambient=3400;
@@ -369,6 +488,7 @@ int main(int argc,char** argv) {
     plan={std::istreambuf_iterator<char>(f),{}};
     if (plan.empty()) { std::cerr<<"缺少排程\n"; return 2; }
     video(); whileOn(); lampFaults(); gates(); invalidTime(); cutoff(); covered(); phaseOne(); manualOn(); manualRefused(); manualLimits();
+    polarity(); abnormalReset(); resync(); skew(); ledger();
     std::cerr<<(failures?"FAILED ":"demo scenarios OK ")<<failures<<"\n";
     return failures!=0;
 }

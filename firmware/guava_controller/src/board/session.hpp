@@ -28,32 +28,41 @@ struct Receipt {
     Feedback feedback=Feedback::Unknown;
 };
 class Ledger {
-    // 同一開機固定容量。滿時拒絕新命令，禁止淘汰後重用 ID。
-    Receipt log[48]{};
+    // 同一開機固定容量。滿時拒絕新的 ON，OFF 與 AUTO 改用單一保留欄，仍以序號防重放。
+    static constexpr unsigned limit=128;
+    // 平台以整秒發令，裝置時間也取整秒並可能因校時停住，容許命令略早於裝置時間。
+    static constexpr int64_t skewS=2;
+    Receipt log[limit]{}, tail{};
     unsigned count=0;
     int64_t high=-1;
     Receipt denied{};
 public:
     Receipt* check(const Order& o,int64_t now,Command& cmd) {
         denied={o};
-        for (unsigned i=0;i<count;++i) {
-            const auto& x=log[i].order;
+        for (unsigned i=0;i<=count;++i) {
+            auto& kept=i<count?log[i]:tail;
+            const auto& x=kept.order;
             if (x.id!=o.id) continue;
             if (x.serial==o.serial && x.sent==o.sent && x.cmd.op==o.cmd.op &&
-                x.cmd.expires==o.cmd.expires && x.cmd.lease==o.cmd.lease) return &log[i];
+                x.cmd.expires==o.cmd.expires && x.cmd.lease==o.cmd.lease) return &kept;
             denied.reason="ID_CONFLICT";
             return &denied;
         }
-        if (o.serial<=high || count>=48) {
-            denied.reason=count>=48?"LEDGER_FULL":"SEQUENCE";
+        const bool full=count>=limit;
+        if (o.serial<=high || (full && o.cmd.op==Operation::On)) {
+            denied.reason=o.serial<=high?"SEQUENCE":"LEDGER_FULL";
             return &denied;
         }
         high=o.serial;
-        auto& r=log[count++];
+        auto& r=full?tail:log[count++];
         r={o};
-        if (!now || o.sent>now || now>=o.cmd.expires || (o.cmd.lease && now>=o.cmd.lease))
+        if (!now || o.sent-now>skewS || now>=o.cmd.expires || (o.cmd.lease && now>=o.cmd.lease))
             r.reason="TIME";
-        else cmd=o.cmd;
+        else {
+            cmd=o.cmd;
+            // 租期長度以發令時間為準。命令稍早到時同步平移，避免滿額租期被核心判為過長。
+            if (cmd.lease && o.sent>now) cmd.lease-=o.sent-now;
+        }
         return &r;
     }
 };
@@ -292,8 +301,6 @@ public:
                             manual.limitS>=0 && order.cmd.lease-order.sent>manual.limitS?"LEASE_LIMIT":nullptr;
                         if (why) { command={}; receipt->reason=manual.explain?why:"POLICY"; }
                     }
-                    // 無法安全辨認後續交易時不得繼續維持亮燈。
-                    if (!std::strcmp(receipt->reason,"LEDGER_FULL")) app.inhibit();
                 }
                 if (schedule) waitClock.clear();
             }

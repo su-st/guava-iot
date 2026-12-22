@@ -39,6 +39,10 @@ def validate(cfg, now):
     # 沿用唯讀站全部檢查，不放寬任何一項。
     base.validate(dict(s, mode="station_read"), now)
     require(s["clock_ttl"] > 10800, "clock_ttl")
+    # 整秒校時本來就可能差一兩秒，過小會讓正常校時被拒。
+    require(2 <= s["max_jump"] <= 10, "max_jump")
+    # 燈旁拔線或未亮時，要等這段時間才關燈鎖定。
+    require(s["feedback_timeout"] <= 10, "feedback_timeout")
     require(re.fullmatch(r"demo-[A-Za-z0-9_-]{1,70}", s["approved_config"]), "approved_config")
     require(type(d) is dict and d.keys() == spec["demo"].keys(), "demo")
     for k in ("supervised", "low_voltage_led_only", "external_off_resistor"):
@@ -47,7 +51,10 @@ def validate(cfg, now):
     require(d["relay_contact"] == "NO", "relay_contact")
     require(d["relay_coil_v"] == 5 and type(d["relay_coil_v"]) is int, "relay_coil_v")
     require(type(d["relay_active_low"]) is bool, "relay_active_low")
-    require(whole(d["relay_in_idle_mv"], 0, 3300), "relay_in_idle_mv")
+    # 空接電壓必須與觸發極性一致：低電位觸發的 IN 會被模組拉高，高電位觸發則接近 0。
+    # 中間值或矛盾代表極性或接線不明，填反會讓燈在開機時就亮。
+    low, high = (2000, 3300) if d["relay_active_low"] else (0, 800)
+    require(whole(d["relay_in_idle_mv"], low, high), "relay_in_idle_mv")
     require(whole(d["boot_trials"], 20, 10000), "boot_trials")
     require(whole(d["boot_glitches"], 0, 0), "boot_glitches")
     require(whole(d["max_on_s"], 30, 1800), "max_on_s")

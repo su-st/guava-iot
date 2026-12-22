@@ -15,14 +15,19 @@ struct DemoGate {
         return supervised && lowVoltageOnly && bootOffVerified && maxOnMs>0 && maxOnMs<=limitMs;
     }
 };
+// 只有正常上電（含按 EN，ESP32 回報為 POWERON）才可解除鎖定。看門狗、當機、欠壓、軟體重啟與不明原因一律維持關燈鎖定。
+// 數值對應 esp_reset_reason_t，由韌體入口以 static_assert 核對。
+constexpr int powerOnReset=1, externalReset=2;
+constexpr bool cleanStart(int reason) { return reason==powerOnReset || reason==externalReset; }
 // 核心負責夜間、時間、排程、光照與鎖定。此層再要求命令當輪的獨立光學確認為 OFF。
 class DemoHardware final : public Hardware {
     HardwareAdapter& adapter;
     const DemoGate gate;
-    int64_t stamp=-1, now=-1, litSince=-1;
+    LampOptical watch; // 停機後核心不再判讀回饋，改由此獨立觀察
+    int64_t stamp=-1, now=-1, litSince=-1, lockedAt=-1;
     Feedback last=Feedback::Unknown;
 public:
-    DemoHardware(HardwareAdapter& a,DemoGate g):adapter(a),gate(g) {}
+    DemoHardware(HardwareAdapter& a,DemoGate g,OpticalProfile p):adapter(a),gate(g),watch(p) {}
     friend bool sensingOnly(const DemoHardware&) { return false; }
     SampleFrame poll(int64_t ms) override {
         auto frame=adapter.poll(ms);
@@ -53,5 +58,14 @@ public:
     }
     // 由主迴圈每輪檢查。成立即呼叫 Runtime::inhibit()，關燈並鎖到重新上電。
     bool overtime(int64_t ms) const { return litSince>=0 && ms-litSince>=gate.maxOnMs; }
+    // 鎖定並已命令 OFF 一秒後，燈旁仍持續判定亮。代表極性或接線不符，呼叫端須停止驅動 GPIO25。
+    static constexpr int64_t graceMs=1000;
+    bool litWhileLocked(int64_t ms,bool locked) {
+        if (!locked) { lockedAt=-1; return false; }
+        if (lockedAt<0) lockedAt=ms;
+        if (ms-lockedAt<graceMs) { watch.afterCommand(ms); return false; }
+        const auto frame=adapter.poll(ms);
+        return watch.observe(ms,adapter.raw(),frame)==Feedback::On;
+    }
 };
 }

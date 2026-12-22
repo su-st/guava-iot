@@ -28,6 +28,7 @@ class Network {
     const Lab* lab=nullptr;
     Link link;
     Backoff wifiRetry,clientRetry;
+    Resync timeRetry;
     int cmd=-1,solar=-1;
     uint32_t epoch=0;
     std::atomic<uint32_t> current{0};
@@ -166,10 +167,12 @@ public:
             configTime(0,0,lab->ntp);
         }
         if (!running && clientRetry.attempt(ms)) startClient();
+        if (timeRetry.attempt(ms)) sntp_restart();
         int64_t seconds=0;
         xQueueReceive(synced,&seconds,0);
         return seconds;
     }
+    void resync() { timeRetry.request(); }
     bool ready() const { return running && current && subscribed; }
     bool send(Kind k,const std::string& body) {
         if (!ready() || k==Kind::Command || k==Kind::Schedule ||

@@ -43,7 +43,7 @@ class Runtime {
     Monitor monitor;
     uint64_t id=0;
     int64_t last=-1;
-    bool stopped=false, target=false, loaded=false;
+    bool stopped=false, target=false, loaded=false, rejected=false;
     int64_t current=0;
     SampleFrame samples{};
     Decision result{false,"BLOCKED","NONE",0,0,false};
@@ -65,6 +65,8 @@ public:
     bool requested() const { return target; }
     int64_t version() const { return planner.version(); }
     int64_t time() const { return current; }
+    // 本輪校時被判為跳時或超出範圍。呼叫端應立即重新校時，不等下一個同步週期。
+    bool timeRejected() const { return rejected; }
     const State& state() const { return monitor.state(); }
     const Decision& decision() const { return result; }
     const SampleFrame& frame() const { return samples; }
@@ -80,6 +82,7 @@ public:
     bool cycle(int64_t ms,int64_t sync,bool online,const Snapshot* schedule,Emit emit,Next next) {
         result={false,"BLOCKED","NONE",0,0,false};
         current=0;
+        rejected=false;
         if (!id) return false;
         if (ms<0 || ms<last) stopped=true;
         last=ms;
@@ -96,6 +99,7 @@ public:
         i.online=online;
         const auto now=clock.read(i.mono,sync);
         current=now;
+        rejected=sync && !now;
         i.cmd=next(now);
         if (stopped) return safeOff("COMMAND_GUARD");
         if (now && !loaded) {

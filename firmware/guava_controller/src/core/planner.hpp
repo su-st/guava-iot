@@ -26,7 +26,8 @@ public:
         const auto elapsed=mono-origin_;
         // 過期只停止輸出，保留上次可信錨點供下次同步檢查跳時。
         if (sync) {
-            if (sync<seen_ || (base_ && std::abs((sync-base_)-elapsed)>p.max_jump)) {
+            // 整秒取樣與晶振漂移會讓正常校時早一兩秒。容許範圍內接受新錨點，輸出停在已回報的時間。
+            if (seen_-sync>p.max_jump || (base_ && std::abs((sync-base_)-elapsed)>p.max_jump)) {
                 base_=seen_=0;
                 return 0; // 本輪必須關閉，另一次可信同步才能恢復
             }
@@ -35,7 +36,7 @@ public:
         } else if (!base_ || elapsed>=p.ttl || elapsed>=p.latest-base_) {
             return 0;
         }
-        return seen_=base_+(mono-origin_);
+        return seen_=std::max(seen_,base_+(mono-origin_));
     }
 };
 

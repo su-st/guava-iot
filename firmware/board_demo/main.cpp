@@ -26,6 +26,7 @@ using namespace guava::board;
 #else
 const Demo* localDemo() { return nullptr; } // 公開建置不碰 GPIO25，由外部電阻維持關閉
 #endif
+static_assert(ESP_RST_POWERON==powerOnReset && ESP_RST_EXT==externalReset,"reset reason mapping");
 namespace {
 int64_t monoMs() { return esp_timer_get_time()/1000; }
 Network network;
@@ -33,6 +34,7 @@ MemoryStore memory; // 排程與安全鎖都只在本次上電有效
 Esp32SensorSource sensors(monoMs);
 HardwareAdapter* inputs=nullptr;
 DemoHardware* hardware=nullptr;
+Esp32RelayOutput* output25=nullptr;
 Runtime<MemoryStore>* app=nullptr;
 Session<MemoryStore>* session=nullptr;
 int64_t previous=-1,report=-1,manualMaxS=0;
@@ -68,8 +70,12 @@ void setup() {
     static LampDriver lamp(relay,monoMs,cfg.optics);
     if (!lamp.begin(true)) { Serial.println("RELAY DISABLED"); return; }
     static HardwareAdapter acq(sensors,cfg.sensors,cfg.timing,lamp,display);
-    static DemoHardware output(acq,demo->gate);
+    static DemoHardware output(acq,demo->gate,cfg.optics);
     if (cfg.oledVerified && !display.begin(true)) Serial.println("OLED UNAVAILABLE");
+    // 記憶體安全鎖不跨重置，因此以重置原因補上。須在建立 Runtime 前寫入，才會還原為鎖定並發出燈具事件。
+    const auto reset=esp_reset_reason();
+    memory.guard.locked=!cleanStart(int(reset));
+    if (memory.guard.locked) Serial.println("ABNORMAL RESET / LOCKED");
     static Runtime<MemoryStore> runtime(output,memory,cfg.lab.clock,cfg.night,cfg.policy,cfg.feedback);
     if (!runtime.begin() || !sensors.begin(true)) { Serial.println("START BLOCKED"); return; }
     static Lab lab=cfg.lab;
@@ -80,9 +86,9 @@ void setup() {
     engine.manual={demo->manualOn && demo->manualMaxS>0,0,true};
     manualMaxS=demo->manualMaxS;
     Serial.printf("boot=%s reset=%d SUPERVISED_DEMO lock=RAM manual_on=%d manual_max=%lld\n",
-        fieldBoot,int(esp_reset_reason()),engine.manual.allowOn,manualMaxS);
+        fieldBoot,int(reset),engine.manual.allowOn,manualMaxS);
     if (!network.begin(lab,engine.will())) Serial.println("NETWORK_DISABLED");
-    inputs=&acq; hardware=&output; app=&runtime; session=&engine;
+    inputs=&acq; hardware=&output; output25=&relay; app=&runtime; session=&engine;
     // 主迴圈停止超過 SDK 設定的 5 秒即重置，GPIO25 回到高阻，由外部電阻關燈。
     enableLoopWDT();
 }
@@ -106,6 +112,14 @@ void loop() {
             return network.send(k,body);
         });
     });
+    if (app->timeRejected()) {
+        Serial.println("TIME REJECTED / RESYNC");
+        network.resync();
+    }
+    if (hardware->litWhileLocked(ms,app->blocked()) && !output25->released()) {
+        output25->release();
+        Serial.println("LIT WHILE LOCKED / GPIO25 RELEASED");
+    }
     if (report<0 || ms-report>=1000) {
         report=ms;
         const auto& r=inputs->raw();

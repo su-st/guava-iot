@@ -14,6 +14,18 @@ struct Backoff {
         return true;
     }
 };
+// 校時被拒後的重試。第一次立即放行，之後至少間隔 15 秒，避免持續異常時密集詢問。
+struct Resync {
+    bool wanted=false;
+    int64_t due=0;
+    void request() { wanted=true; }
+    bool attempt(int64_t ms) {
+        if (!wanted || ms<due) return false;
+        wanted=false;
+        due=ms+15000;
+        return true;
+    }
+};
 enum class Kind { Command, Schedule, Status, Event, Ack, Telemetry };
 struct Route { const char* topic; int qos; bool retain; unsigned limit; };
 #if defined(GUAVA_MEASURED) && defined(GUAVA_MOCK_ONLY)

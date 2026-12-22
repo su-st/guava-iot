@@ -1,9 +1,9 @@
 diff --git a/firmware/guava_controller/src/drivers/esp32_relay_output.hpp b/firmware/guava_controller/src/drivers/esp32_relay_output.hpp
 new file mode 100644
-index 0000000..130debc
+index 0000000..65dc63e
 --- /dev/null
 +++ b/firmware/guava_controller/src/drivers/esp32_relay_output.hpp
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,39 @@
 +#pragma once
 +#include "lamp_driver.hpp"
 +#include <Arduino.h>
@@ -14,11 +14,12 @@ index 0000000..130debc
 +// 有效電位由 A 實測後傳入。重置期間 GPIO25 為高阻，須靠外部電阻維持不動作，此類別無法代替。
 +class Esp32RelayOutput final : public LampOutput {
 +    const int off_, on_;
-+    bool ready_ = false;
++    bool ready_ = false, released_ = false;
 +public:
 +    explicit Esp32RelayOutput(bool active_low)
 +        : off_(active_low ? HIGH : LOW), on_(active_low ? LOW : HIGH) {}
 +    bool beginOff() override {
++        if (released_) return false;
 +        if (ready_) return true;
 +        digitalWrite(25, off_); // 先設輸出鎖存，再切成輸出，避免切換瞬間誤動作
 +        pinMode(25, OUTPUT);
@@ -27,10 +28,18 @@ index 0000000..130debc
 +        return true; // 只表示指令已執行，不代表接點或燈的實際狀態
 +    }
 +    bool write(bool on) override {
++        if (released_) return !on; // 已不驅動，OFF 視為受理，ON 一律拒絕
 +        if (!ready_) return false;
 +        digitalWrite(25, on ? on_ : off_);
 +        return true;
 +    }
++    // 停止驅動 GPIO25，交由外部電阻決定。鎖定後仍判定亮燈時使用，重新上電前不可恢復。
++    void release() {
++        if (released_) return;
++        released_ = true;
++        pinMode(25, INPUT);
++    }
++    bool released() const { return released_; }
 +};
 +
 +}
@@ -103,12 +112,24 @@ index 07309b6..f6b122d 100644
          Feedback evidence = Feedback::Unknown;
          if (inside(l.value, p.on_min, p.on_max)) evidence = Feedback::On;
          else if (inside(l.value, p.off_min, p.off_max)) evidence = Feedback::Off;
+diff --git a/firmware/hardware_tests/lamp_stubs/Arduino.h b/firmware/hardware_tests/lamp_stubs/Arduino.h
+index 72baeac..f18d204 100644
+--- a/firmware/hardware_tests/lamp_stubs/Arduino.h
++++ b/firmware/hardware_tests/lamp_stubs/Arduino.h
+@@ -3,6 +3,7 @@
+ #define HIGH 1
+ #define LOW 0
+ #define OUTPUT 1
++#define INPUT 0
+ // 桌面測試專用，紀錄輸出呼叫；不是 Arduino SDK。
+ namespace lamp_stub {
+ struct Call { char kind; int pin; int value; };
 diff --git a/firmware/hardware_tests/test_relay_feedback.cpp b/firmware/hardware_tests/test_relay_feedback.cpp
 new file mode 100644
-index 0000000..53cc88d
+index 0000000..f9eab18
 --- /dev/null
 +++ b/firmware/hardware_tests/test_relay_feedback.cpp
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,87 @@
 +// 繼電器輸出順序與「燈旁遮罩」回饋的桌面檢查。數值皆為合成，不是實板門檻。
 +#include "esp32_relay_output.hpp"
 +#include <iostream>
@@ -129,6 +150,12 @@ index 0000000..53cc88d
 +    check(output.beginOff() && calls.size() == 3, "begin is idempotent");
 +    check(output.write(true) && calls.back().value == on, "ON level");
 +    check(output.write(false) && calls.back().value == off, "OFF level");
++    output.release();
++    check(output.released() && calls.back().kind == 'M' && calls.back().value == INPUT, "released to high impedance");
++    const auto n = calls.size();
++    check(!output.write(true) && output.write(false) && !output.beginOff() && calls.size() == n, "never drives again");
++    output.release();
++    check(calls.size() == n, "release is idempotent");
 +    for (const auto& c : calls) check(c.pin == 25, "only GPIO25");
 +}
 +static OpticalProfile shielded() {

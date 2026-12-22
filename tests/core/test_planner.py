@@ -86,10 +86,22 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual((c.now, c.on, c.strategy, c.s1), (0, 0, "BLOCKED", "UNKNOWN"))
 
     def test_jump_and_recovery(self):
-        for mono, sync in [(3, EPOCH-1), (3, EPOCH+9), (1, 0), (3, 1)]:
+        for mono, sync in [(3, EPOCH-6), (3, EPOCH+9), (1, 0), (3, 1)]:
             _, bad, ok = self.play(tick(2, EPOCH, schedule(), failed=True),
                                    tick(mono, sync, failed=True), tick(4, EPOCH+2, failed=True))
             self.assertEqual((bad.now, bad.on, ok.on), (0, 0, 1))
+
+    def test_small_backward_sync_holds_time(self):
+        # 上次時間 EPOCH+1，校時早 2 秒仍在 max_jump 內。時間停住，不倒退、不失效。
+        rows = self.play(tick(2, EPOCH, schedule(), failed=True), tick(3, failed=True, lit=True),
+                         tick(4, EPOCH, failed=True, lit=True), tick(5, failed=True, lit=True),
+                         tick(6, failed=True, lit=True))
+        self.assertEqual([r.now-EPOCH for r in rows], [0, 1, 1, 1, 2])
+        self.assertTrue(all(r.on for r in rows))
+        # 每次都略早時，累計倒退仍不可超過 max_jump。
+        rows = self.play(tick(2, EPOCH+10, schedule(), failed=True), tick(2, EPOCH+6, failed=True),
+                         tick(2, EPOCH+2, failed=True))
+        self.assertEqual([r.now for r in rows], [EPOCH+10, EPOCH+10, 0])
 
     def test_reboot_revalidate_and_corruption(self):
         self.play(tick(0, EPOCH, schedule()))

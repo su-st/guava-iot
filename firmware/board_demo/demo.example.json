@@ -22,7 +22,7 @@
     "earliest": 0,
     "latest": 0,
     "clock_ttl": 0,
-    "feedback_timeout": 0,
+    "feedback_timeout": 5,
     "feedback_age": 0,
     "max_jump": null,
     "adc_ms": 0,
