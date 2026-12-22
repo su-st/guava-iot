@@ -20,11 +20,11 @@ constexpr int margin=1800;
 struct World final : SensorSource {
     float ambient=1800, dark=3300, bright=1200;
     bool ambientIn=true, lampIn=true, broken=false;
-    bool inverted=false; // 模組實際為高電位動作，設定卻填低電位。外部電阻使高阻時不動作
+    bool inverted=false; // 模擬「主動輸出 OFF 仍亮、高阻才滅」。跳帽誤插 L 且 IN 下拉時高阻也關不掉，不在此模型內。外部電阻使高阻時不動作
     int loose=0;
     bool pin() const {
         const auto& c=lamp_stub::calls;
-        for (size_t i=c.size();i--;) if (c[i].kind=='W' && c[i].pin==25) return c[i].value==LOW; // 低電位動作
+        for (size_t i=c.size();i--;) if (c[i].kind=='W' && c[i].pin==25) return c[i].value==HIGH; // 高電位動作，跳帽 H
         return false;
     }
     bool driven() const {
@@ -50,7 +50,7 @@ struct Rig {
     std::string name;
     int64_t start;
     World world;
-    Esp32RelayOutput relay{true};
+    Esp32RelayOutput relay{false}; // 依 A 12/22 實測
     Screen screen;
     OpticalProfile optics;
     LampDriver lamp;
@@ -217,7 +217,7 @@ void gates() {
         r.world.ambient=3400;
         r.run(40);
         bool ever=false;
-        for (auto& c:lamp_stub::calls) ever|=c.kind=='W' && c.value==LOW;
+        for (auto& c:lamp_stub::calls) ever|=c.kind=='W' && c.value==HIGH;
         r.check(!ever,"閘門未全開時從未輸出 ON");
         r.check(r.has("LAMP_ON/FAILED/DRIVER_REJECTED"),"拒絕開燈有失敗事件");
     }
@@ -386,7 +386,7 @@ void abnormalReset() {
         r.world.ambientIn=false;
         r.run(30);
         bool ever=false;
-        for (auto& c:lamp_stub::calls) ever|=c.kind=='W' && c.value==LOW;
+        for (auto& c:lamp_stub::calls) ever|=c.kind=='W' && c.value==HIGH;
         r.check(!ever && r.app.blocked(),"命令與備援都不能解除");
     }
 }

@@ -32,8 +32,8 @@ class DemoConfig(unittest.TestCase):
 
     def test_rejects(self):
         for key, values in dict(supervised=[False, 1], low_voltage_led_only=[False], relay_gpio=[18, 25.0],
-                relay_contact=["NC", ""], relay_coil_v=[12, 5.0], relay_active_low=[None, 0],
-                relay_in_idle_mv=[None, 3301, 5000, 0, 1999], external_off_resistor=[False], boot_trials=[19],
+                relay_contact=["NC", ""], relay_coil_v=[12, 5.0], relay_active_low=[None, 0, True],
+                relay_in_idle_mv=[None, 801, 3300, 5000], external_off_resistor=[False], boot_trials=[19],
                 boot_glitches=[None, 1], max_on_s=[0, 1801], manual_on=[None], soil_probe=[""],
                 dark_s=[9], bright_s=[0], suspect_s=[1, 6], sunrise_margin_s=[-1], extra=[1]).items():
             for v in values:
@@ -51,12 +51,15 @@ class DemoConfig(unittest.TestCase):
                 self.reject(["station", key], v)
 
     def test_relay_polarity(self):
-        # 高電位觸發時，空接應接近 0。與低電位觸發的範圍不重疊，填反必定被拒。
-        self.good["demo"].update(relay_active_low=False, relay_in_idle_mv=100)
-        t.validate(self.good, STAMP)
-        for v in (801, 2000, 3300):
+        import json
+        relay = json.loads(t.TEMPLATE.read_text("utf8"))["demo"]
+        self.assertIs(relay["relay_active_low"], False)
+        self.assertIsNone(relay["relay_in_idle_mv"])      # 尚未量測，不得代填
+        self.assertIn("d.relayActiveLow=false;", t.header(self.good))
+        # 跳帽在 L 時的典型組合，兩欄各自都要擋。
+        self.good["demo"].update(relay_active_low=True)
+        for v in (0, 100, 2000, 3200, 3300):
             self.reject(["demo", "relay_in_idle_mv"], v)
-        self.reject(["demo", "relay_active_low"], True)
 
     def test_default_feedback_timeout(self):
         import json

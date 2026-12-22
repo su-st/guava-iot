@@ -50,11 +50,10 @@ def validate(cfg, now):
     require(d["relay_gpio"] == 25 and type(d["relay_gpio"]) is int, "relay_gpio")
     require(d["relay_contact"] == "NO", "relay_contact")
     require(d["relay_coil_v"] == 5 and type(d["relay_coil_v"]) is int, "relay_coil_v")
-    require(type(d["relay_active_low"]) is bool, "relay_active_low")
-    # 空接電壓必須與觸發極性一致：低電位觸發的 IN 會被模組拉高，高電位觸發則接近 0。
-    # 中間值或矛盾代表極性或接線不明，填反會讓燈在開機時就亮。
-    low, high = (2000, 3300) if d["relay_active_low"] else (0, 800)
-    require(whole(d["relay_in_idle_mv"], low, high), "relay_in_idle_mv")
+    # A 12/22 實測：跳帽在 L 時，GPIO25 的 3.3 V 無法關閉繼電器，上電即亮。只准跳帽 H（高電位觸發）。
+    require(d["relay_active_low"] is False, "relay_active_low")
+    # 高電位觸發時 IN 空接應接近 0。讀到較高電壓代表跳帽仍在 L 或接線不明，即使上一欄填對也要擋下。
+    require(whole(d["relay_in_idle_mv"], 0, 800), "relay_in_idle_mv")
     require(whole(d["boot_trials"], 20, 10000), "boot_trials")
     require(whole(d["boot_glitches"], 0, 0), "boot_glitches")
     require(whole(d["max_on_s"], 30, 1800), "max_on_s")
