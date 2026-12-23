@@ -130,3 +130,70 @@ test("換代：清除即時狀態，進行中命令作廢，舊開機 ACK 歸檔
     h.msg("ack", { seq: 9, command_id: id, result: "ACCEPTED", reason: "QUEUED", mode: "MANUAL", lamp_command: "ON", lamp_feedback: "ON" });
     assert.equal(h.p.cmds[0].stage, "BOOT_CHANGED");
 });
+
+const TH = { unit: "ADC", direction: "BRIGHTER_LOW", on_below: 1100, off_above: 2100, valid_min: 100, valid_max: 4100, version: "c1" };
+const tele = (h, seq, x = {}) => h.msg("telemetry", { seq, mode: "AUTO", lamp_command: "OFF", lamp_feedback: "OFF",
+    config_version: "c1", ambient_health: "VALID", ambient_raw: 1100, control_strategy: "NORMAL", ...x });
+const sched = (h, threshold, config_version = "c1") => h.msg("schedule", { boot_id: "host-9", config_version, threshold });
+
+test("相對亮度：兩種方向換算；缺門檻、版本不同、感測異常、超出範圍都不給數字", () => {
+    const h = harness(); online(h);
+    tele(h, 2);
+    assert.equal(h.p.light.pct, null); assert.match(h.p.light.why, /排程門檻/);
+    sched(h, TH);
+    assert.equal(h.p.light.pct, 75);                        // 越亮讀值越低：1100 → 75%
+    assert.equal(h.p.light.on, 25); assert.equal(h.p.light.off, 50);
+    tele(h, 3, { ambient_raw: 4100 }); assert.equal(h.p.light.pct, 0);
+    tele(h, 4, { ambient_raw: 100 }); assert.equal(h.p.light.pct, 100);
+    for (const [i, x] of [{ ambient_raw: 20 }, { ambient_raw: 4200 }, { ambient_raw: null }, { ambient_raw: null, ambient_health: "MISSING" }, { ambient_health: "SUSPECT" }, { config_version: "c2" }].entries()) {
+        tele(h, 5 + i, x); assert.equal(h.p.light.pct, null); assert.ok(h.p.light.why);
+    }
+    sched(h, { ...TH, direction: "BRIGHTER_HIGH" });
+    tele(h, 20); assert.equal(h.p.light.pct, 25);
+});
+
+test("手動租期：開燈與關燈秒數不同；剩餘時間在返回自動後清除", () => {
+    const h = harness(); online(h); tele(h, 2);
+    const sec = c => (Date.parse(c.lease_until) - Date.parse(c.timestamp)) / 1000;
+    const on = h.click("ON");
+    assert.equal(sec(on), 300);
+    assert.equal(h.p.ctl.lease, null);                      // 未受理前不倒數
+    h.msg("ack", { seq: 3, command_id: on.command_id, result: "APPLIED", reason: "TARGET_SET", mode: "MANUAL", lamp_command: "ON", lamp_feedback: "PENDING" });
+    assert.equal(h.p.ctl.lease, Date.parse(on.lease_until));
+    tele(h, 4, { mode: "AUTO" });
+    assert.equal(h.p.ctl.lease, null);
+    h.advance(1000); assert.equal(sec(h.click("OFF")), 600);
+    h.advance(1000); assert.equal(h.click("AUTO").lease_until, null);
+});
+
+test("開燈按鈕提示：離線、鎖定、感測異常、手動關燈中；拒絕原因有中文", () => {
+    const h = harness();
+    h.state({ payload: { ok: true, control: "boot", device_boot: "dyn-A", host_boot: "host-9" } });
+    assert.match(h.p.ctl.onBlock, /離線/);
+    h.msg("status", { seq: 1, online: true });
+    tele(h, 2); assert.equal(h.p.ctl.onBlock, "");
+    tele(h, 3, { control_strategy: "BLOCKED" }); assert.match(h.p.ctl.onBlock, /安全鎖定/);
+    tele(h, 4, { ambient_health: "MISSING" }); assert.match(h.p.ctl.onBlock, /環境光/);
+    tele(h, 5, { mode: "MANUAL" }); assert.match(h.p.ctl.onBlock, /返回自動/);
+    const ack = require("../../node-red/reasons.json").ack;
+    let seq = 10;
+    for (const code of ["MANUAL_DISABLED", "NOT_NIGHT", "LEASE_LIMIT", "AMBIENT_FAULT", "MANUAL_OFF_ACTIVE", "SAFETY_LOCK", "TIME",
+        "NO_SCHEDULE", "DRIVER", "LEDGER_FULL", "SEQUENCE", "ID_CONFLICT", "POLICY"]) {
+        h.advance(1000);
+        const c = h.click("ON");
+        h.msg("ack", { seq: seq++, command_id: c.command_id, result: "REJECTED", reason: code, mode: "AUTO", lamp_command: "OFF", lamp_feedback: "OFF" });
+        assert.equal(h.p.ctl.cmd.reasonText, ack[code] + "（" + code + "）");
+    }
+});
+
+test("事件觸發原因取第 1 版，不被光學結果蓋掉；沒收到第 1 版就是未知", () => {
+    const h = harness(); online(h);
+    const ev = (seq, revision, phase, decision_reason, id = "e1") => h.msg("event", { seq, event_id: id, revision, phase, decision_reason,
+        event_type: "LAMP_OFF", severity: "INFO", command_id: null, mode: "AUTO", lamp_command: "OFF", lamp_feedback: "OFF" });
+    ev(2, 1, "REQUESTED", "MANUAL_ENDED"); ev(3, 2, "CONFIRMED", "OPTICAL_MATCH");
+    assert.equal(h.p.events.length, 1);
+    assert.equal(h.p.events[0].trigger, "手動（返回自動）");
+    assert.equal(h.p.events[0].phase, "CONFIRMED");
+    ev(4, 2, "CONFIRMED", "OPTICAL_MATCH", "e2");
+    assert.equal(h.p.events[0].trigger, null);
+});

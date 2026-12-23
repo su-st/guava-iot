@@ -48,9 +48,9 @@ $env:LAMP_POWER_W = "核定瓦數"     # 只影響這個 PowerShell 視窗
 | 頁面 | 看什麼 | 正常時的樣子 |
 |---|---|---|
 | 總覽 | 最上排四格：燈具實際狀態、控制策略、裝置連線、資料有效性；下方感測、控制、最近 5 筆紀錄 | 裝置「上線」、資料「全部有效」，每 10 秒更新 |
-| 環境監控 | 六項感測值（ADC 原始值，照度沒有驗證模型所以顯示「不提供」）、每個來源各自的健康狀態 | 各來源「有效」 |
+| 環境監控 | 六項感測值（環境光為相對亮度 % 並附原始 ADC，照度沒有驗證模型所以顯示「不提供」）、每個來源各自的健康狀態 | 各來源「有效」 |
 | 燈具控制 | 手動開燈／關燈／返回自動；四步進度：送出 → 裝置回應（ACK）→ 燈旁光感確認 → 結果判定 | 按下後約 2 秒走到「成功」 |
-| 日照排程 | 排程版本、來源、有效期限、三天日出日落、日落校正 | 沒收到排程時顯示「尚未收到」（模擬裝置不送排程） |
+| 日照排程 | 排程版本、來源、有效期限、三天日出日落、日落校正 | 模擬站啟動時會收到一份模擬排程；沒收到時顯示「尚未收到」 |
 | 歷史紀錄 | 上方查資料庫（類型、時間範圍、筆數）並可下載 CSV；下方是這次啟動後的即時紀錄 | 查詢後列出筆數與內容 |
 | 節能估算 | 每晚 18:00–06:00 的確認亮燈時數、失聯／未知時數、節省 kWh | 沒有完整一晚資料時顯示「無資料」或「尚未開始」，這是正常的 |
 | 設備診斷 | MQTT、入庫程式、裝置、資料庫寫入、拒收、通知子流程、時鐘 | 各列綠色；拒收「無」 |
@@ -61,7 +61,7 @@ $env:LAMP_POWER_W = "核定瓦數"     # 只影響這個 PowerShell 視窗
 
 1. **總覽**：說明最上排四格是「先看這裡」的狀態，黃色條代表目前是模擬資料。
 2. **燈具控制**：按「手動關燈」，指著四步依序變綠，說明「按鈕只送出要求，燈是否真的滅以燈旁光感為準」。再按「返回自動」。
-3. **環境監控**：說明照度不提供是因為沒有驗證過的換算模型，只用 ADC 判斷，不顯示假數字。
+3. **環境監控**：說明照度不提供是因為沒有驗證過的換算模型，只顯示相對亮度 % 與原始 ADC，不顯示假的 lx。
 4. **示範拒收與事件**：另開一個 PowerShell（專案根目錄）執行：
 
    ```powershell
@@ -103,14 +103,14 @@ CSV 欄位：device, boot, kind, seq, occurred（裝置時間）, received（平
    ```powershell
    '{"device_boot": "<D 給的裝置 boot>", "host_boot": "<約定的主機 boot>"}' | Set-Content -Encoding utf8 data/simulated/output/boot-lab.json
    ```
-2. 組出聯測站（網頁 1881、Broker 1884；1880／1883 保留給模擬展示，工具會拒用）：
+2. 組出聯測站（網頁 1881、Broker 1885；1880／1883 保留給模擬展示，工具會拒用；1884 只給實測）：
    ```powershell
    .\.venv\Scripts\python.exe node-red/merge.py --d-build ../guava-iot-d-review/node-red/notify/build.cjs --boot <裝置 boot> --out .venv/joint.json
-   .\.venv\Scripts\python.exe node-red/ui/make_site.py --name joint --ui-port 1881 --broker-port 1884 --title 聯測 --src .venv/joint.json
+   .\.venv\Scripts\python.exe node-red/ui/make_site.py --name joint --ui-port 1881 --broker-port 1885 --title 聯測 --src .venv/joint.json
    .\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-joint/flows.json --db data/simulated/output/joint.sqlite --boot-file data/simulated/output/boot-lab.json --no-sim-device
    ```
    不用 D 新版子流程時，第一行省略、第二行拿掉 `--src`。
-3. 啟動 Broker（本機測試用 `mosquitto -p 1884`；ESP32 要連時用第 6.2 節設定）與聯測站，開 http://127.0.0.1:1881/dashboard ：
+3. 啟動 Broker（只在本機：`mosquitto -p 1885`；這是模擬聯測，不接實體 ESP32，實體裝置一律走第 6.2 節的 1884）與聯測站，開 http://127.0.0.1:1881/dashboard ：
    ```powershell
    node .venv\nr\node_modules\node-red\red.js --userDir .venv\nr-joint --settings .venv\nr-joint\settings.js
    ```
@@ -119,91 +119,93 @@ CSV 欄位：device, boot, kind, seq, occurred（裝置時間）, received（平
 
 判定規則：ACK、裝置動作、燈旁光學確認分開顯示；已受理不會 30 秒變逾時，180 秒內沒有同命令確認事件或 ACK 之後新鮮一致的回饋才判「未確認」。較舊 seq、已結束命令的 ACK 只歸檔。
 
-## 6.2 讓區網內的 ESP32 連 Broker（組長 2026-12-20 同意，限本次聯測）
+## 6.2 實測專用 Broker 1884（同一私人區網，ESP32 直接連 C）
 
-AGENTS.md 禁止調防火牆與自行部署；su-st 同意本次例外：只限我們能管理的私人區網，不開公用網路或網際網路、不做正式部署，聯測結束即關閉。不改 Mosquitto 服務（1883 照舊只聽本機），另開一個程序：
+組長同意的聯測例外：只限我們能管理的私人區網（自己的路由器或手機熱點；**不用校園／公用 Wi-Fi**），不開網際網路、不做正式部署，測完即關。1883（Windows 服務）照舊只給模擬展示，不改。
 
-- 本機監聽器 `127.0.0.1:1884`：給 Node-RED 聯測站，免帳密，外部連不到。
-- 區網監聽器 `<本機區網 IP>:1884`：給 ESP32，關閉匿名、要帳號密碼，帳號只能讀寫自己的 topic。
+1884 是另開的獨立程序，設定由 `make_broker.py` 產生：
 
-1. 建帳號密碼與權限檔，放在 `config/`（整個資料夾除範本外都被 git 忽略）。密碼私下傳給 D，不要貼到群組或 GitHub：
+- 只收實測 topic `guava/esp01/`。設定裡沒有 `guava/sim/`、`guava/replay/`，模擬資料進不來。
+- 所有監聽器都關閉匿名（本機 127.0.0.1 也要帳密）。
+- 兩個帳號，最小權限：
+
+  | 帳號 | 讀 | 寫 |
+  |---|---|---|
+  | `esp01-dev`（ESP32） | `command`、`schedule` | `telemetry`、`status`、`event`、`ack` |
+  | `guava-platform`（Node-RED） | `telemetry`、`status`、`event`、`ack` | 預設無；`--allow-command` 才可寫 `command`，不開放 `schedule` |
+
+1. 查本機在這個私人區網的 IPv4（`ipconfig`，Wi-Fi 介面），下文寫成 `<C 的區網 IP>`。工具只收 10.x、172.16–31.x、192.168.x，拒絕 0.0.0.0、VPN 與公網位址。
+2. 產生設定。燈控未經組長確認前**不要**加 `--allow-command`：
    ```powershell
-   & "C:\Program Files\mosquitto\mosquitto_passwd.exe" -c config\mosquitto-joint.passwd esp32
-   "user esp32`ntopic readwrite guava/sim/esp01/#`ntopic readwrite guava/esp01/#" | Set-Content -Encoding ascii config\mosquitto-joint.acl
+   .\.venv\Scripts\python.exe node-red/ui/make_broker.py --lan-ip <C 的區網 IP>
    ```
-2. `config\mosquitto-joint.conf`（`<本機區網 IP>` 用 `ipconfig` 查；不要用 0.0.0.0）：
-   ```text
-   per_listener_settings true
-   listener 1884 127.0.0.1
-   allow_anonymous true
-   listener 1884 <本機區網 IP>
-   allow_anonymous false
-   password_file config/mosquitto-joint.passwd
-   acl_file config/mosquitto-joint.acl
-   persistence false
-   ```
-3. 在專案根目錄啟動，關閉視窗即停止：
+3. 自設兩組不同的密碼，不要與 VPN、Wi-Fi 密碼相同（`config/` 除範本外 git 忽略）。裝置密碼私下交給 D 燒錄設定，不貼群組或 GitHub：
    ```powershell
-   & "C:\Program Files\mosquitto\mosquitto.exe" -c config\mosquitto-joint.conf -v
+   & "C:\Program Files\mosquitto\mosquitto_passwd.exe" -c config\mosquitto-measured.passwd esp01-dev
+   & "C:\Program Files\mosquitto\mosquitto_passwd.exe" config\mosquitto-measured.passwd guava-platform
    ```
-4. 防火牆：**用位址限定，不要只選「私人」設定檔**。Windows 的「私人」常包含 VPN（Radmin、Tailscale 等），只選設定檔會把 1884 開給 VPN 上的陌生人；反過來自家路由器也可能被歸為「公用」。先確認這個區網是我們能管理的（自家或組員的路由器，不是校園／公用 Wi-Fi），再以系統管理員執行：
+4. 啟動 Broker，關閉視窗即停止：
    ```powershell
-   New-NetFirewallRule -DisplayName "guava-joint-mqtt-1884" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1884 `
-     -LocalAddress <本機區網 IP> -RemoteAddress LocalSubnet -Program "C:\Program Files\mosquitto\mosquitto.exe"
+   & "C:\Program Files\mosquitto\mosquitto.exe" -c config\mosquitto-measured.conf -v
    ```
-   聯測結束：關掉第 3 步的視窗，再刪規則並確認已無監聽：
+5. 防火牆用位址限定，不要只選「私人」設定檔（Windows 的「私人」常包含 VPN）。開「以系統管理員身分執行」的 PowerShell（開了不會自動設定，要自己跑下面的指令），在專案根目錄執行腳本：
    ```powershell
-   Remove-NetFirewallRule -DisplayName "guava-joint-mqtt-1884"
+   powershell -ExecutionPolicy Bypass -File .\node-red\firewall-1884.ps1 -Ip <C 的區網 IP>
+   ```
+   腳本會檢查管理員權限、私網 IP、IP 在本機且不是 VPN 網卡、mosquitto.exe 存在、Broker 設定監聽同一 IP，刪舊規則後加新規則並讀回核對；不符就報錯停止。IP 換過就重跑（會自動換掉舊規則）。腳本等同下面這條手動指令：
+   ```powershell
+   New-NetFirewallRule -DisplayName "guava-measured-1884" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1884 `
+     -LocalAddress <C 的區網 IP> -RemoteAddress LocalSubnet -Program "C:\Program Files\mosquitto\mosquitto.exe"
+   ```
+6. 接板前先自我檢查，換一個視窗執行。前兩行都要顯示 `not authorised`，第三行要能連上：
+   ```powershell
+   & "C:\Program Files\mosquitto\mosquitto_pub.exe" -h <C 的區網 IP> -p 1884 -t guava/esp01/telemetry -m x
+   & "C:\Program Files\mosquitto\mosquitto_pub.exe" -h <C 的區網 IP> -p 1884 -u esp01-dev -P 錯的密碼 -t guava/esp01/telemetry -m x
+   & "C:\Program Files\mosquitto\mosquitto_sub.exe" -h 127.0.0.1 -p 1884 -u guava-platform -P <平台密碼> -t "guava/esp01/#" -v -W 5
+   ```
+7. 給 D（ESP32 設定）：主機 `<C 的區網 IP>`、Port `1884`、帳號 `esp01-dev`、密碼另傳、MQTT 3.1.1、topic 根 `guava/esp01/`。不要把帳密寫進 URI。可信 boot 依第 6.3 節帶外交接。
+8. 聯測結束：先關掉第 4 步的 Broker 視窗（關視窗即停止 Broker），再以系統管理員刪規則。**防火牆規則關視窗、重開機都不會消失，一定要刪**：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\node-red\firewall-1884.ps1 -Remove
+   ```
+   顯示「收尾完成」即可；若出現黃字「仍在監聽」代表 Broker 還沒關。等同手動：
+   ```powershell
+   Remove-NetFirewallRule -DisplayName "guava-measured-1884"
    netstat -ano | findstr ":1884"
    ```
-5. 給 A（板子端）與 D（板上程式）的連線資訊：主機 `<本機區網 IP>`、Port `1884`、帳號 `esp32`、密碼另傳、MQTT 3.1.1；topic 根：軟體聯測 `guava/sim/esp01/`，實測 `guava/esp01/`。
 
-### 6.2.1 ESP32 不在 C 這邊：經板子端電腦（A）與 Radmin VPN 轉接
+驗證紀錄（2026-12-21，以 127.0.0.2 代替區網 IP，未對外開放）：匿名、錯誤密碼被拒；平台用萬用字元訂閱只收到裝置的遙測；裝置假發命令、sim topic、平台發命令與排程、平台偽造遙測都被 Broker 丟棄；`--allow-command` 後平台命令可送達裝置，排程仍擋。
 
-板子端完整步驟（給 A 照做）：[JOINT_BOARD.md](JOINT_BOARD.md)。
+### 6.2.1 VPN 轉接（暫停）
 
-實板由 A 保管與測試（AGENTS.md），板上程式由 D 負責。ESP32 只能連當地 Wi-Fi，無法加入 Radmin。路徑：ESP32 →（A 端 Wi-Fi）→ A 電腦的 Mosquitto →（Radmin，帳密）→ C 的 1884 → Node-RED。
+經 A 電腦與 Radmin VPN 轉接的方案暫停：組長要求先更換群組提供過的 VPN 密碼，並確認兩端設備權限後再啟用。以前的轉接設定同時轉送模擬與實測 topic，而且使用共用帳號，**不可照舊使用**。恢復時須另寫只轉 `guava/esp01/` 的設定並重新驗證。板子端說明見 [JOINT_BOARD.md](JOINT_BOARD.md)。
 
-Radmin：C 建立有密碼的私人網路（不要用公開網路），網路名稱與密碼私下給 A；A 加入後在清單右鍵 Ping 確認互通，並把 A 的 26.x IP 告訴 C。
+## 6.3 實測站（measured）
 
-C 端（照上面 1–3 步，差別如下）：
-- `<本機區網 IP>` 改用 C 的 Radmin IP（`ipconfig` 看「Radmin VPN」介面，26.x.x.x）。
-- 防火牆只放行 A 的 Radmin IP 一個位址（同一 Radmin 網路的其他人連不進來）：
-  ```powershell
-  New-NetFirewallRule -DisplayName "guava-joint-mqtt-1884" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1884 `
-    -LocalAddress <C 的 Radmin IP> -RemoteAddress <A 的 Radmin IP> -Program "C:\Program Files\mosquitto\mosquitto.exe"
-  ```
+組內決定：模擬 `guava/sim/esp01/`、重播 `guava/replay/esp01/`、實測 `guava/esp01/`，實測標 `data_source: measured`，維持 MQTT v1.1 欄位。D 第四批（d/board 531f5d5）起契約已支援 measured；拿到新版契約後重跑全部測試，再開實測站。
 
-板子端 A（A 電腦安裝 Mosquitto，設定檔加一段轉接，D 協助；密碼由 C 私下給，不進 GitHub）：
-```text
-connection guava-c
-address <C 的 Radmin IP>:1884
-remote_username esp32
-remote_password <C 私下給的密碼>
-remote_clientid guava-bridge-a
-bridge_protocol_version mqttv311
-try_private true
-cleansession true
-topic guava/esp01/# both 1
-topic guava/sim/esp01/# both 1
-```
-ESP32 的 Broker 位址填 A 電腦的 Wi-Fi 區網 IP。只轉這兩組 topic，其他 topic 不會送到 C。
-
-驗證過（以 127.0.0.2 代替區網／Radmin IP，未對外開放）：匿名與錯誤密碼都被拒；ESP32 帳號發到其他 topic 會被丟棄；網頁開燈 → 命令 → ACK → 燈旁光學確認 → 成功（`evidence/C/d1222/10_聯測站帳密連線_開燈成功.png`）；6.2.1 轉接以兩個本機 Broker 模擬板子端／C 兩端：板子端遙測與狀態送達 C、C 的命令回到板子端、其他 topic 不轉。
-
-## 6.3 實測模式（等 D 在契約補上 measured）
-
-2026-12-20 組內決定：模擬 `guava/sim/esp01/`、重播 `guava/replay/esp01/`、實測 `guava/esp01/`，實測標 `data_source: measured`，維持 MQTT v1.1 欄位。資料另存 `data/measured/`（git 忽略），不與模擬混用：
-
-```powershell
-.\.venv\Scripts\python.exe node-red/ui/make_site.py --name measured --ui-port 1882 --broker-port 1884 --title 實測
-.\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-measured/flows.json --source measured --boot-file data/measured/boot.json
-```
-
-- 實測模式強制停用 C 模擬裝置、資料庫預設 `data/measured/platform.sqlite`；資料庫放錯資料夾、用 `guava/sim/`、缺 boot 設定都會直接拒絕建置。
-- 實測 topic 預設 `guava/esp01/`，不用再指定 `--topic-root`。
-- 資料庫建立時就鎖定來源：實測庫只收 `measured`、模擬庫只收 `simulation`；拿模擬庫跑實測（或反過來）入庫程式會拒絕啟動。
-- D 補齊契約前，`Receiver.topic()` 只定義 simulation 與 replay，入庫程式啟動會回報 `source_unsupported` 並拒收全部訊息（不自行補 topic、不放寬驗證）。D 推送 `d/board` 後用新版契約重跑測試，平台程式不用改。
+1. 可信 boot：與 D 帶外約定裝置 boot（燒錄後序列印出）與主機 boot，寫進 `data/measured/boot.json`（git 忽略）。兩者不可相同，不可用模擬的 `sim-01`、`host-1`，也不可空白；否則入庫程式啟動即拒絕，不會先宣告就緒。檔案不見時拒收全部訊息，不沿用舊身分。
+   ```powershell
+   New-Item -ItemType Directory -Force data\measured | Out-Null
+   '{"device_boot": "<D 給的裝置 boot>", "host_boot": "<約定的主機 boot>"}' | Set-Content -Encoding utf8 data\measured\boot.json
+   ```
+2. 組實測站（網頁 1882，Node-RED 用平台帳號連 1884；密碼只存在 `.venv/nr-measured/flows_cred.json`）：
+   ```powershell
+   .\.venv\Scripts\python.exe node-red/ui/make_site.py --name measured --ui-port 1882 --broker-port 1884 --title 實測 --broker-user guava-platform
+   .\.venv\Scripts\python.exe node-red/ui/build_ui.py .venv/nr-measured/flows.json --source measured --boot-file data/measured/boot.json
+   node .venv\nr\node_modules\node-red\red.js --userDir .venv\nr-measured --settings .venv\nr-measured\settings.js
+   ```
+   開 http://127.0.0.1:1882/dashboard 。
+3. 實測站的保護：
+   - 強制停用 C 模擬裝置。資料庫預設 `data/measured/platform.sqlite`；放錯資料夾、用 `guava/sim/`、缺 boot 設定都會拒絕建置。
+   - 資料庫建立時鎖定來源，實測庫只收 `measured`。拿模擬庫跑實測（或反過來），入庫程式會拒絕啟動。
+   - 燈控預設停用：按鈕灰掉，命令節點也直接丟棄。經組長同意後，`build_ui.py` 加 `--allow-command`，且 Broker 用 `make_broker.py --allow-command` 重產。
+   - 設備診斷頁的「資料缺口（本次開機）」記錄裝置心跳回報過的 `OUTBOX_GAP`、`RECONCILE`，含首次與最近時間。這是本次開機期間曾發生的紀錄，不代表目前仍缺；LOCKED 不會蓋掉它，換代（boot 改變）才清除。
+4. 入庫核對（唯讀）：
+   ```powershell
+   .\.venv\Scripts\python.exe -c "import sqlite3;c=sqlite3.connect('data/measured/platform.sqlite');print(c.execute(\"SELECT json_extract(body,'$.data_source'),kind,count(*) FROM messages GROUP BY 1,2\").fetchall());print(c.execute('SELECT reason,count(*) FROM rejects GROUP BY 1').fetchall())"
+   ```
+   只可出現 `measured`。正式實測庫不可匯入合成封包；練習用合成資料時，另用一個 `data/measured/` 底下的暫存檔名。
 
 ## 6.4 備案：模擬展示
 
@@ -225,7 +227,7 @@ ESP32 的 Broker 位址填 A 電腦的 Wi-Fi 區網 IP。只轉這兩組 topic�
 
 - 不要把 Broker 改成對外（0.0.0.0）或開防火牆；區網聯測只照第 6.2 節、經組長同意後做。不要填入真實 LINE、氣象署金鑰。
 - 不要上傳 `data/simulated/output`、資料庫、CSV 或截圖到 GitHub（`.gitignore` 已排除）。
-- 模擬裝置只會回「成功」，逾時、拒絕、離線等異常畫面要等實機或之後的情境模擬才會出現。
-- 實機或 D runner 接上後要停用「C 模擬裝置」分頁（第 6.1 節 `--no-sim-device`）。正式主題 `guava/esp01/` 目前尚未開通（見 [docs/mqtt-v1.md](../docs/mqtt-v1.md)），實測模式見第 6.3 節。
+- 拒絕、環境光故障、鎖定的畫面可用編輯器「C 模擬裝置」分頁的情境按鈕叫出；逾時與離線仍要等實機。
+- 實機或 D runner 接上後要停用「C 模擬裝置」分頁（第 6.1 節 `--no-sim-device`）。實測 topic `guava/esp01/` 只走第 6.2 節的 1884 Broker，實測站見第 6.3 節。
 
 改流程或畫面的方法見 [node-red/README.md](README.md)。

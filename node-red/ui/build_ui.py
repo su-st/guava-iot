@@ -15,9 +15,11 @@
 - --source measured：資料庫預設 data/measured/platform.sqlite、強制停用模擬裝置、需 --boot-file；
   命令與訂閱預設 guava/esp01/（2026-12-20 組內決定：模擬 guava/sim/esp01/、重播 guava/replay/esp01/、實測 guava/esp01/）。
 """
-import argparse, json, re
+import argparse, json, re, sys
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8")  # cp950 環境下中文輸出與錯誤訊息都用 UTF-8
+sys.stderr.reconfigure(encoding="utf-8")
 _ap = argparse.ArgumentParser()
 _ap.add_argument("target", nargs="?", default=str(Path(__file__).resolve().parent.parent / "platform.json"))
 _ap.add_argument("--db", help="SQLite 路徑；預設 simulation → data/simulated/output/platform.sqlite，measured → data/measured/platform.sqlite")
@@ -26,6 +28,10 @@ _ap.add_argument("--clock", choices=("real", "sim"), default="real",
                  help="入庫判斷時效用的時鐘；sim 用 simulation.json 固定時間，只給測試站重播 B 的固定日期排程")
 _ap.add_argument("--no-sim-device", action="store_true", help="停用 C 模擬 ESP32 分頁（與 D runner 聯測時一次只開一個裝置）")
 _ap.add_argument("--source", choices=("simulation", "measured"), default="simulation", help="資料來源；模擬與實測分開保存")
+_ap.add_argument("--allow-command", action="store_true",
+                 help="measured 才需要：允許平台送燈控命令（須組長確認安全初始化與硬體條件，Broker 也要用 make_broker.py --allow-command）")
+_ap.add_argument("--manual-on-seconds", type=int,
+                 help="手動開燈租期秒數（30～590），照 D 的 manual_max_s 填；measured 加 --allow-command 時必填，模擬預設 300")
 _ap.add_argument("--topic-root", help="訂閱與命令的 topic 根；預設 simulation → guava/sim/esp01/，measured → guava/esp01/")
 ARGS = _ap.parse_args()
 MEASURED = ARGS.source == "measured"
@@ -35,6 +41,15 @@ if MEASURED:
     if ARGS.clock != "real":
         _ap.error("--source measured 只能用 --clock real")
     ARGS.no_sim_device = True   # 實測不可混入 C 模擬裝置
+CMD_LOCKED = MEASURED and not ARGS.allow_command   # 實測預設不送命令：按鈕停用，命令節點也直接丟棄
+if MEASURED and ARGS.allow_command and ARGS.manual_on_seconds is None:
+    _ap.error("--source measured 加 --allow-command 時，必須用 --manual-on-seconds 指定 D 的 manual_max_s")
+ON_S = 300 if ARGS.manual_on_seconds is None else ARGS.manual_on_seconds
+OFF_S = 600                                        # 手動關燈租期
+if not 30 <= ON_S <= 590:
+    _ap.error("--manual-on-seconds 須在 30～590（D 規定至少比單次亮燈上限 600 秒少 10 秒）")
+def dur(sec): return f"{sec // 60} 分鐘" if sec % 60 == 0 else (f"{sec // 60} 分 {sec % 60} 秒" if sec > 60 else f"{sec} 秒")
+REASONS = json.loads((Path(__file__).resolve().parent.parent / "reasons.json").read_text(encoding="utf8"))
 ROOT = ARGS.topic_root or ("guava/esp01/" if MEASURED else "guava/sim/esp01/")
 if not re.fullmatch(r"guava/([a-z0-9]+/)?esp01/", ROOT):
     _ap.error("--topic-root 格式為 guava/esp01/ 或 guava/<英數小寫>/esp01/（結尾要有 /）")
@@ -61,6 +76,7 @@ return msg;"""
 MKCMD = """// 網頁只提出請求：組 v1.1 command，等 ACK 與燈旁回饋，不在此改燈狀態
 const op = msg.payload;
 if (!['ON', 'OFF', 'AUTO'].includes(op)) return null;
+if (__CMD_LOCKED__) return null;   // 實測未授權燈控：不組、不送命令
 const boot = global.get('device_boot'), host = global.get('host_boot');
 const iso = d => new Date(d + 8 * 3600e3).toISOString().replace(/\\.\\d{3}Z$/, '+08:00');
 const ms = Math.floor(Date.now() / 1000) * 1000;   // 命令時間取整秒
@@ -68,17 +84,18 @@ const seq = Math.max(ms, (context.get('seq') || 0) + 1);  // 毫秒遞增，重�
 context.set('seq', seq);
 const id = 'c-' + seq;
 if (!boot || !host) return [null, { topic: 'ui/command', payload: { command_id: id, operation: op, stage: 'NO_DEVICE', target_boot: boot || null } }];
+const lease = op === 'AUTO' ? null : ms + (op === 'ON' ? __ON_S__ : __OFF_S__) * 1000;   // 開燈與關燈租期不同
 const cmd = {
     schema_version: '1.1', device_id: 'esp01', site_id: 'sim-site', data_source: '__SOURCE__',
     boot_id: host, seq: seq, timestamp: iso(ms), time_valid: true, target_boot_id: boot,
     command_id: id, command_seq: seq, operation: op, expires_at: iso(ms + 30000),
-    lease_until: op === 'AUTO' ? null : iso(ms + 600000), kind: 'command'
+    lease_until: lease === null ? null : iso(lease), kind: 'command'
 };
 return [
     { topic: '__ROOT__command', payload: JSON.stringify(cmd), qos: 1, retain: false },
-    { topic: 'ui/command', payload: { command_id: id, operation: op, stage: 'SENT', target_boot: boot } }
+    { topic: 'ui/command', payload: { command_id: id, operation: op, stage: 'SENT', target_boot: boot, lease_until: lease } }
 ];"""
-MKCMD = MKCMD.replace("__SOURCE__", ARGS.source).replace("__ROOT__", ROOT)
+MKCMD = MKCMD.replace("__ON_S__", str(ON_S)).replace("__OFF_S__", str(OFF_S)).replace("__SOURCE__", ARGS.source).replace("__ROOT__", ROOT).replace("__CMD_LOCKED__", "true" if CMD_LOCKED else "false")
 MQTT_IN, DAEMON = "c100000000000002", "c100000000000004"
 
 # ---------------------------------------------------------------- 全站樣式
@@ -270,7 +287,8 @@ MON = r"""<template>
     <div class="muted">{{ r.note }}</div>
    </div>
   </div>
-  <div class="muted foot">{{ footer }}</div>
+  <div class="muted foot">相對亮度：0% 為有效範圍最暗、100% 為最亮，依排程門檻換算，不是照度（lx）。</div>
+  <div class="muted">{{ footer }}</div>
  </div>
 </template>
 <script>
@@ -287,14 +305,15 @@ export default {
   t() { return this.p.telemetry || {} },
   rows() {
    const health = h => this.health(h)
-   const t = this.t, ch = t.channel_health || {}, age = t.channel_age_ms || {}
+   const t = this.t, L = this.p.light || {}, ch = t.channel_health || {}, age = t.channel_age_ms || {}
    const has = x => x !== null && x !== undefined
    const ago = ms => has(ms) ? '取樣距送出 ' + (ms < 1000 ? ms + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒') : '無取樣時間'
    const none = { cls: 's-unknown', text: '未知', icon: 'mdi-help-circle-outline' }
-   if (!t.kind) return ['環境光', '估算照度', '溫度', '空氣濕度', '土壤', '燈旁光感'].map(k => ({ k, v: null, h: none, note: '尚無資料' }))
+   if (!t.kind) return ['相對亮度', '估算照度', '溫度', '空氣濕度', '土壤', '燈旁光感'].map(k => ({ k, v: null, h: none, note: '尚無資料' }))
    const lux = t.lux_estimate_valid && has(t.ambient_lux_estimated)
    return [
-    { k: '環境光', v: has(t.ambient_raw) ? t.ambient_raw : null, u: ' ADC', h: health(t.ambient_health), note: ago(age.ambient) },
+    { k: '相對亮度', v: has(L.pct) ? L.pct : null, u: ' %', empty: '無法換算', h: health(t.ambient_health),
+      note: (L.why ? L.why + '・' : '') + '原始 ADC ' + (has(t.ambient_raw) ? t.ambient_raw : '未知') + '・' + ago(age.ambient) },
     { k: '估算照度', v: lux ? t.ambient_lux_estimated : null, u: ' lx',
       h: lux ? { cls: 's-ok', text: '模型 ' + t.lux_model_version, icon: 'mdi-check-circle' } : { cls: 's-unknown', text: '未校正', icon: 'mdi-help-circle-outline' },
       empty: '不提供', note: lux ? '估算值，非照度計實測' : '尚無驗證模型，只用 ADC 判斷' },
@@ -344,24 +363,28 @@ CTL = r"""<template>
   </div>
   <div class="muted empty" v-else>尚未送出命令。按鈕只送出請求；ACK、裝置動作與燈旁光學確認分開判定，ACK 不代表燈已亮。</div>
   <div class="btns">
-   <v-btn v-for="b in buttons" :key="b.op" :disabled="busy" @click="send({ payload: b.op })"
+   <v-btn v-for="b in buttons" :key="b.op" :disabled="busy || __CMD_LOCKED__ || (b.op === 'ON' && !!c.onBlock)" @click="send({ payload: b.op })"
      :prepend-icon="b.icon" variant="flat" class="b" :aria-label="b.label">{{ b.label }}</v-btn>
   </div>
-  <div class="muted" v-if="busy" style="margin-top:6px">等待裝置 ACK 中，收到回應或 30 秒逾時後才能再送出。</div>
-  <div class="muted" v-else style="margin-top:6px">手動開／關燈會進入手動租期 10 分鐘，到期自動回到自動模式。</div>
+  <div class="note info" v-if="left" style="margin-top:10px"><v-icon icon="mdi-timer-outline" size="18"/><span>手動剩餘 <b class="num">{{ left }}</b>，到期後返回自動。</span></div>
+  <div class="note" v-if="!__CMD_LOCKED__ && c.onBlock" style="margin-top:10px"><v-icon icon="mdi-information-outline" size="18"/><span>暫時不能手動開燈：{{ c.onBlock }}</span></div>
+  <div class="muted" v-if="__CMD_LOCKED__" style="margin-top:6px">實測模式未授權燈控：按鈕停用，Broker 也不放行命令。只做感測資料傳輸。</div>
+  <div class="muted" v-else-if="busy" style="margin-top:6px">等待裝置 ACK 中，收到回應或 30 秒逾時後才能再送出。</div>
+  <div class="muted" v-else style="margin-top:6px">手動開燈最長 __ON_TXT__，手動關燈最長 __OFF_TXT__，到期返回自動。返回自動後若仍然夠暗，裝置會自動再開燈。</div>
  </div>
 </template>
 <script>
 export default {
  data() { return { tickNow: Date.now(), timer: null, opText: { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' },
   buttons: [ { op: 'ON', label: '手動開燈', icon: 'mdi-lightbulb-on-outline' }, { op: 'OFF', label: '手動關燈', icon: 'mdi-lightbulb-off-outline' }, { op: 'AUTO', label: '返回自動', icon: 'mdi-autorenew' } ] } },
- mounted() { this.timer = setInterval(() => { this.tickNow = Date.now() }, 5000) },
+ mounted() { this.timer = setInterval(() => { this.tickNow = Date.now() }, 1000) },
  unmounted() { clearInterval(this.timer) },
  computed: {
   c() { return ((this.msg && this.msg.payload) || {}).ctl || {} },
   cmd() { return this.c.cmd },
   stale() { return !!this.c.fbAt && this.tickNow - this.c.fbAt > 60000 },
   age() { const s = Math.max(0, Math.round((this.tickNow - this.c.fbAt) / 1000)); return s + ' 秒前' },
+  left() { const x = this.c.lease ? Math.ceil((this.c.lease - this.tickNow) / 1000) : 0; return x > 0 ? Math.floor(x / 60) + ':' + String(x % 60).padStart(2, '0') : '' },
   busy() { return !!this.cmd && this.cmd.stage === 'SENT' },
   steps() {
    const m = this.cmd, st = m.stage, want = { ON: 'ON', OFF: 'OFF' }[m.operation]
@@ -372,7 +395,7 @@ export default {
    const ack = { SENT: S('pending', '等待中', 'mdi-timer-sand'), ACCEPTED: S('ok', '已受理', 'mdi-check-circle'), APPLIED: S('ok', '已執行', 'mdi-check-circle'),
     REJECTED: S('error', '被拒絕', 'mdi-alert-octagon'), FAILED: S('error', '執行失敗', 'mdi-alert-octagon'), TIMEOUT: S('error', '逾時', 'mdi-clock-alert-outline'),
     NO_DEVICE: S('unknown', '未開始', 'mdi-minus-circle-outline'), BOOT_CHANGED: S('error', '裝置已換代', 'mdi-restart-alert') }[st]
-   const s2 = { ...ack, d: m.reason ? '原因：' + m.reason : (st === 'TIMEOUT' ? '30 秒沒有回應' : st === 'BOOT_CHANGED' ? '舊開機的命令作廢' : '') }
+   const s2 = { ...ack, d: m.reason ? '原因：' + (m.reasonText || m.reason) : (st === 'TIMEOUT' ? '30 秒沒有回應' : st === 'BOOT_CHANGED' ? '舊開機的命令作廢' : '') }
    let s3 = NA
    if (m.action) {
     const ok = !want || m.action.lamp_command === want
@@ -728,7 +751,7 @@ CMDS = r"""<template>
    <tbody><tr v-for="m in cmds" :key="m.command_id">
     <td class="num">{{ tm(m.sent) }}</td>
     <td>{{ op[m.operation] }}<div class="muted">{{ m.command_id }}</div></td>
-    <td>{{ ack[m.stage] || m.stage }}<div class="muted" v-if="m.reason">{{ m.reason }}</div></td>
+    <td>{{ ack[m.stage] || m.stage }}<div class="muted" v-if="m.reason">{{ m.reasonText || m.reason }}</div></td>
     <td><span class="chip" :class="'s-' + verdict(m)[0]">{{ verdict(m)[1] }}</span></td>
    </tr></tbody></table></div>
   <div class="rules">
@@ -799,9 +822,9 @@ SCHED = r"""<template>
    <template v-if="s.threshold">
     <div class="sub">環境光門檻</div>
     <div class="head">
-     <div class="kv"><span class="muted">低於此值可開燈</span><b class="num">{{ s.threshold.on_below }} {{ s.threshold.unit }}</b></div>
-     <div class="kv"><span class="muted">高於此值關燈</span><b class="num">{{ s.threshold.off_above }} {{ s.threshold.unit }}</b></div>
-     <div class="kv"><span class="muted">有效範圍</span><b class="num">{{ s.threshold.valid_min }}–{{ s.threshold.valid_max }}</b></div>
+     <div class="kv"><span class="muted">相對亮度低於此值可開燈</span><b class="num">{{ L.on ?? '—' }} %</b><span class="muted">ADC {{ low ? '高於' : '低於' }} {{ low ? flip(s.threshold.on_below) : s.threshold.on_below }}</span></div>
+     <div class="kv"><span class="muted">相對亮度高於此值關燈</span><b class="num">{{ L.off ?? '—' }} %</b><span class="muted">ADC {{ low ? '低於' : '高於' }} {{ low ? flip(s.threshold.off_above) : s.threshold.off_above }}</span></div>
+     <div class="kv"><span class="muted">有效範圍（ADC）</span><b class="num">{{ s.threshold.valid_min }}–{{ s.threshold.valid_max }}</b></div>
      <div class="kv"><span class="muted">門檻版本</span><b>{{ s.threshold.version }}</b></div>
     </div>
    </template>
@@ -817,11 +840,14 @@ export default {
  computed: {
   p() { return (this.msg && this.msg.payload) || {} },
   s() { return this.p.schedule || null },
+  L() { return this.p.light || {} },
+  low() { return this.s.threshold.direction === 'BRIGHTER_LOW' },
   t() { return this.p.telemetry || null },
   cal() { return (this.s && this.s.calibration) || {} },
   expired() { return this.s && Date.parse(this.s.valid_until) < this.now }
  },
  methods: {
+  flip(v) { return this.s.threshold.valid_min + this.s.threshold.valid_max - v },
   hm(x) { return x ? x.slice(11, 16) : '—' },
   dt(x) { return x ? x.slice(5, 10).replace('-', '/') + ' ' + x.slice(11, 16) : '—' },
   tm(x) { return x ? new Date(x).toLocaleTimeString('zh-TW', { hour12: false }) : '' }
@@ -880,6 +906,10 @@ export default {
    const nt = p.notify || {}
    const ntf = !nt.count ? { c: 'unknown', s: '尚無事件', d: '入庫成功的事件會交給 D 的通知子流程（目前只模擬，不送 LINE）' }
     : { c: 'idle', s: nt.last.status === 'MOCK_ONLY' ? '僅模擬' : nt.last.status, d: '已交 ' + nt.count + ' 筆・最近 ' + nt.last.event_id + ' ' + nt.last.phase + '（' + this.ago(nt.last.t) + '）' }
+   const gk = Object.keys(p.gaps || {})
+   const hm = x => new Date(x).toLocaleTimeString('zh-TW', { hour12: false })
+   const gap = !gk.length ? { c: 'ok', s: '未發生', d: '本次開機尚未回報 OUTBOX_GAP 或 RECONCILE' }
+    : { c: 'warn', s: '本次開機曾發生', d: gk.map(x => x + ' 首次 ' + hm(p.gaps[x].first) + '（seq ' + p.gaps[x].firstSeq + '）、最近 ' + hm(p.gaps[x].last)).join('；') + '。是曾發生的紀錄，不代表目前仍在缺；換代後清除' }
    const clk = !t ? { c: 'unknown', s: '未知', d: '尚無遙測' } : t.time_valid ? { c: 'ok', s: '有效', d: '來源 ' + t.time_source } : { c: 'error', s: '無效', d: '裝置時間不可信' }
    return [
     { k: 'MQTT Broker', icon: 'mdi-access-point-network', ...mq },
@@ -887,6 +917,7 @@ export default {
     { k: 'ESP32 裝置', icon: 'mdi-chip', ...dev },
     { k: '資料庫寫入', icon: 'mdi-database-outline', ...db },
     { k: '拒收訊息', icon: 'mdi-shield-alert-outline', ...rej },
+    { k: '資料缺口（本次開機）', icon: 'mdi-database-alert-outline', ...gap },
     { k: '通知子流程（D）', icon: 'mdi-bell-outline', ...ntf },
     { k: '裝置時鐘', icon: 'mdi-clock-outline', ...clk }
    ]
@@ -910,7 +941,11 @@ const p = context.get('p') || { started: now, telemetry: null, status: null, sna
     ctl: fresh(), cmds: [], log: [], counts: {}, dupes: 0, rejects: 0, lastReject: null, nodes: {} };
 p.notify = p.notify || { count: 0, last: null, stored: 0 };
 p.archived = p.archived || 0;
+p.events = p.events || [];
 p.statusSeq = p.statusSeq ?? -1;
+// 本次開機曾回報的資料缺口：裝置 status.error 一次只放一個值（LOCKED 優先），平台自己記住首次與最近一次，換代才清除
+p.gaps = p.gaps || {};
+const GAP_TXT = { OUTBOX_GAP: '待送佇列溢出，部分事件或 ACK 未送達', RECONCILE: '有未結案事件缺可信起訖，待對帳' };
 const c = p.ctl;
 const ACK_END = ['REJECTED', 'FAILED', 'APPLIED', 'TIMEOUT', 'NO_DEVICE', 'BOOT_CHANGED'];
 const log = (cat, cls, text) => { p.log.unshift({ t: now, cat, cls, text }); if (p.log.length > 50) p.log.length = 50; };
@@ -921,6 +956,44 @@ const lampTxt = x => ({ ON: '亮', OFF: '滅', UNKNOWN: '未知', PENDING: '確�
 const stTxt = x => { const k = String(x || '').replace(/^node-red:common\.status\./, ''); return { connected: '已連線', disconnected: '已中斷', connecting: '連線中', running: '執行中', stopped: '已停止', error: '錯誤' }[k] || k; };
 const opTxt = { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' };
 const ackTxt = { ACCEPTED: '已受理', APPLIED: '已執行', REJECTED: '被拒絕', FAILED: '執行失敗' };
+const REASON = __REASON__;
+const TRIGGER = __TRIGGER__;
+const reasonTxt = x => !x ? '' : REASON[x] ? REASON[x] + '（' + x + '）' : x;
+// 相對亮度：以排程門檻的有效範圍換算；BRIGHTER_LOW（越亮讀值越低）先以上下限之和減讀值，與裝置算法相同
+function light() {
+    const t = p.telemetry, s = p.schedule, h = s && s.threshold, L = { pct: null, on: null, off: null, why: '' };
+    const span = h && h.unit === 'ADC' ? h.valid_max - h.valid_min : 0;
+    const pc = v => Math.round((v - h.valid_min) / span * 100);
+    if (span > 0) { L.on = pc(h.on_below); L.off = pc(h.off_above); }
+    if (!t) L.why = '尚無讀值';
+    else if (t.ambient_health !== 'VALID') L.why = '感測器狀態不是有效';
+    else if (t.ambient_raw === null || t.ambient_raw === undefined) L.why = '尚無讀值';
+    else if (!(span > 0)) L.why = '尚未收到可用的排程門檻';
+    else if (s.config_version !== t.config_version) L.why = '門檻版本與裝置不同';
+    else if (t.ambient_raw < h.valid_min || t.ambient_raw > h.valid_max) L.why = '讀值超出有效範圍';
+    else L.pct = pc(h.direction === 'BRIGHTER_LOW' ? h.valid_min + h.valid_max - t.ambient_raw : t.ambient_raw);
+    return L;
+}
+// 開燈按鈕提示：只供畫面提早說明，最後仍由裝置判斷；關燈與返回自動不受影響
+function onBlock() {
+    const t = p.telemetry;
+    if (!p.status || p.status.online !== true) return '裝置離線或尚未上線';
+    if (!t) return '';
+    if (t.control_strategy === 'BLOCKED') return REASON.SAFETY_LOCK;
+    if (t.ambient_health !== 'VALID') return REASON.AMBIENT_FAULT;
+    if (c.mode === 'MANUAL' && c.lamp_command === 'OFF') return REASON.MANUAL_OFF_ACTIVE;
+    return '';
+}
+// 手動剩餘時間只取自己送出且已受理的最近命令；裝置回到自動、換代或到期就不顯示
+function lease() {
+    const x = p.cmds.find(y => ['ACCEPTED', 'APPLIED'].includes(y.stage));
+    return x && x.lease_until > now && c.mode === 'MANUAL' && p.boot && x.target_boot === p.boot.device ? x.lease_until : null;
+}
+function done() {
+    p.light = light(); c.onBlock = onBlock(); c.lease = lease();
+    context.set('p', p);
+    return { payload: p };
+}
 const target = cmd => ({ ON: 'ON', OFF: 'OFF' }[cmd.operation] || null);
 
 // 結果判定：ACK 失敗即失敗；返回自動只看 ACK；開關燈須有光學確認（事件 CONFIRMED 或 ACK 之後的新鮮遙測）
@@ -943,7 +1016,7 @@ function setBoot(r) {
     global.set('host_boot', r.host_boot);
     if (old && old.device === r.device_boot && old.host === r.host_boot) return;
     // 換代：舊即時狀態全部作廢，進行中的命令判為裝置換代，之後的舊 ACK 由 ingest 以 boot 拒收
-    p.telemetry = null; p.status = null; p.snapshot = null; p.statusSeq = -1;
+    p.telemetry = null; p.status = null; p.snapshot = null; p.statusSeq = -1; p.gaps = {};
     Object.assign(c, fresh());
     for (const x of p.cmds) {
         if (x.result !== 'PENDING') continue;
@@ -1008,12 +1081,12 @@ if (msg.status) {                                   // 節點狀態（MQTT 連�
 } else {
     const r = msg.payload, m = r.message;
     if (!m) return null;
-    if (p.boot && m.kind !== 'command' && m.kind !== 'schedule' && m.boot_id !== p.boot.device) { archive('非目前開機的 ' + m.kind + '（' + m.boot_id + '）'); context.set('p', p); return { payload: p }; }
+    if (p.boot && m.kind !== 'command' && m.kind !== 'schedule' && m.boot_id !== p.boot.device) { archive('非目前開機的 ' + m.kind + '（' + m.boot_id + '）'); return done(); }
     if (r.stored === false && !(r.kind === 'status' && r.retained === false)) { p.dupes++; context.set('p', p); return null; }   // QoS1 重送
     if (r.stored !== false) p.counts[r.kind] = (p.counts[r.kind] || 0) + 1;
     if (r.kind === 'telemetry') {
         const old = p.telemetry;
-        if (!live(m, true)) { archive('舊遙測 seq ' + m.seq); context.set('p', p); return { payload: p }; }
+        if (!live(m, true)) { archive('舊遙測 seq ' + m.seq); return done(); }
         p.telemetry = m; p.received = now;
         // 光學確認：ACK 之後的新鮮遙測，命令與回饋都等於目標才算
         for (const x of p.cmds) {
@@ -1036,28 +1109,42 @@ if (msg.status) {                                   // 節點狀態（MQTT 連�
         } else {
             const old = p.status;
             p.status = m; p.statusSeq = m.seq; p.received = now;
+            if (GAP_TXT[m.error]) {
+                const g = p.gaps[m.error];
+                if (!g) log('device', 'warn', '本次開機曾發生資料缺口：' + m.error + '（' + GAP_TXT[m.error] + '，seq ' + m.seq + '）');
+                p.gaps[m.error] = { first: g ? g.first : now, firstSeq: g ? g.firstSeq : m.seq, last: now, lastSeq: m.seq, boot: m.boot_id };
+            }
             global.set('device_boot', m.online ? m.boot_id : null);
             if (!old || old.online !== m.online || old.boot_id !== m.boot_id) log('device', m.online ? 'ok' : 'error', m.online ? '裝置上線（開機 ' + m.boot_id + '）' : '裝置離線');
         }
     } else if (r.kind === 'ack') {
         const x = p.cmds.find(y => y.command_id === m.command_id);
         live(m, false);
-        if (!x) { archive('找不到原命令的 ACK ' + m.command_id); context.set('p', p); return { payload: p }; }
+        if (!x) { archive('找不到原命令的 ACK ' + m.command_id); return done(); }
         if (x.target_boot !== m.boot_id) archive('開機不符的 ACK ' + m.command_id);
         else if (ACK_END.includes(x.stage)) archive('已結束命令的 ACK ' + m.result + '（' + m.command_id + '，維持 ' + x.stage + '）');
         else if (x.ack && m.seq <= x.ack.seq) archive('較舊的 ACK ' + m.result + ' seq ' + m.seq);
         else {
-            x.stage = m.result; x.reason = m.reason;
+            x.stage = m.result; x.reason = m.reason; x.reasonText = reasonTxt(m.reason);
             x.ack = { result: m.result, reason: m.reason, seq: m.seq, at: now };
             x.action = { lamp_command: m.lamp_command, mode: m.mode };
             if (m.result === 'REJECTED' || m.result === 'FAILED') x.optical.state = x.optical.state === 'WAIT' ? 'NA' : x.optical.state;
             judge(x);
-            log('control', { APPLIED: 'ok', ACCEPTED: 'pending' }[m.result] || 'error', 'ACK ' + (ackTxt[m.result] || m.result) + '：' + opTxt[x.operation] + (m.reason ? '（' + m.reason + '）' : ''));
+            log('control', { APPLIED: 'ok', ACCEPTED: 'pending' }[m.result] || 'error', 'ACK ' + (ackTxt[m.result] || m.result) + '：' + opTxt[x.operation] + (m.reason ? '：' + reasonTxt(m.reason) : ''));
         }
     } else if (r.kind === 'event') {
         live(m, true);
+        // 觸發原因只取第 1 版；後續版本的 decision_reason 會變成光學結果
+        let e = p.events.find(y => y.event_id === m.event_id && y.boot === m.boot_id);
+        if (!e) {
+            e = { event_id: m.event_id, boot: m.boot_id, t: now, type: m.event_type, trigger: null, command_id: null, revision: 0 };
+            p.events.unshift(e); if (p.events.length > 30) p.events.length = 30;
+        }
+        if (m.revision === 1) e.trigger = TRIGGER[m.decision_reason] || m.decision_reason;
+        if (m.revision > e.revision) Object.assign(e, { revision: m.revision, phase: m.phase, last: now });
+        e.command_id = e.command_id || m.command_id;
         const sev = String(m.severity || '').toUpperCase();
-        log('device', /CRIT|ERR|HIGH/.test(sev) ? 'error' : (/WARN|MED/.test(sev) ? 'warn' : 'ok'), '事件 ' + m.event_type + '（' + m.phase + '）' + (m.action ? '：' + m.action : ''));
+        log('device', /CRIT|ERR|HIGH/.test(sev) ? 'error' : (/WARN|MED/.test(sev) ? 'warn' : 'ok'), '事件 ' + m.event_type + '（' + m.phase + '）' + '・觸發：' + (e.trigger || '未知'));
         const x = m.command_id && p.cmds.find(y => y.command_id === m.command_id);
         if (x && (m.event_type === 'LAMP_ON' || m.event_type === 'LAMP_OFF') && x.target_boot === m.boot_id) {
             if (['OK', 'FAIL'].includes(x.optical.state)) archive('已判定命令的光學事件 ' + m.phase);
@@ -1069,8 +1156,136 @@ if (msg.status) {                                   // 節點狀態（MQTT 連�
         log('data', 'ok', '收到日落排程 v' + m.schedule_version + '（' + m.source + '）');
     } else if (r.kind !== 'command') return null;
 }
-context.set('p', p);
-return { payload: p };"""
+return done();"""
+
+STATE = (STATE.replace("__REASON__", json.dumps(REASONS["ack"], ensure_ascii=False))
+         .replace("__TRIGGER__", json.dumps(REASONS["trigger"], ensure_ascii=False)))
+
+# ---------------------------------------------------------------- 歷史頁：燈具事件與手動操作
+EVENTS = r"""<template>
+ <div class="gx">
+  <div v-if="!rows.length" class="empty-state"><v-icon icon="mdi-lightbulb-on-outline" size="28"/><b>尚無燈具事件或手動操作</b>開關燈、感測異常與手動命令會列在這裡。</div>
+  <div v-else class="scroll"><table class="t">
+   <thead><tr><th>時間</th><th>項目</th><th>觸發原因</th><th>結果</th><th>命令</th></tr></thead>
+   <tbody><tr v-for="r in rows" :key="r.id">
+    <td class="num">{{ tm(r.t) }}</td><td>{{ r.name }}<div class="muted">{{ r.kind }}</div></td><td>{{ r.trigger }}</td>
+    <td><span class="chip" :class="'s-' + r.cls">{{ r.state }}</span><div class="muted" v-if="r.note">{{ r.note }}</div></td>
+    <td class="muted">{{ r.cmd || '—' }}</td>
+   </tr></tbody></table></div>
+  <div class="muted" style="margin-top:8px">平台這次啟動後最近 30 個事件與 10 個命令。燈原本就亮時按開燈（或原本就滅時按關燈），裝置不會產生燈具事件，只有命令紀錄。</div>
+ </div>
+</template>
+<script>
+export default {
+ computed: {
+  p() { return (this.msg && this.msg.payload) || {} },
+  rows() {
+   const N = { LAMP_ON: '開燈', LAMP_OFF: '關燈', LAMP_FAULT: '燈具異常', AMBIENT_FAULT: '環境光異常', TIME_FAULT: '時間異常', OFFLINE: '連線中斷', CWA_FAULT: '氣象署資料異常', SCHEDULE_FAULT: '排程異常' }
+   const H = { REQUESTED: ['pending', '已要求'], CONFIRMED: ['ok', '光學已確認'], DEGRADED: ['warn', '異常中'], RECOVERED: ['ok', '已恢復'], FAILED: ['error', '失敗'] }
+   const A = { SENT: ['pending', '等待回應'], ACCEPTED: ['pending', '已受理'], APPLIED: ['ok', '已執行'], REJECTED: ['error', '被拒絕'], FAILED: ['error', '執行失敗'], TIMEOUT: ['error', '逾時'], NO_DEVICE: ['error', '未送出'], BOOT_CHANGED: ['error', '裝置已換代'] }
+   const ev = this.p.events || []
+   const a = ev.map(e => { const h = H[e.phase] || ['unknown', e.phase]
+    return { id: 'e' + e.boot + e.event_id, t: e.t, name: N[e.type] || e.type, kind: '事件', trigger: e.trigger || '未知（未收到第 1 版）', cls: h[0], state: h[1], note: '', cmd: e.command_id } })
+   const b = (this.p.cmds || []).map(m => { const h = A[m.stage] || ['unknown', m.stage], linked = ev.some(e => e.command_id === m.command_id)
+    return { id: 'c' + m.command_id, t: m.sent, name: { ON: '手動開燈', OFF: '手動關燈', AUTO: '返回自動' }[m.operation], kind: '命令', trigger: '手動', cls: h[0], state: h[1],
+     note: m.stage === 'REJECTED' || m.stage === 'FAILED' ? m.reasonText : (m.stage === 'APPLIED' && m.operation !== 'AUTO' && !linked ? '沒有收到對應的燈具事件' : ''), cmd: m.command_id } })
+   return a.concat(b).sort((x, y) => y.t - x.t)
+  }
+ },
+ methods: { tm(x) { return new Date(x).toLocaleTimeString('zh-TW', { hour12: false }) } }
+}
+</script>"""
+
+# ---------------------------------------------------------------- C 模擬裝置（只發 guava/sim/，非實測）
+SIM_DEVICE = r"""// 模擬裝置：無硬體時展示用，只發布 guava/sim/esp01/*，非實測。
+// 情境由本分頁的「情境」按鈕切換；拒絕原因與返回自動的行為照 D 的第二階段文件，光照數值為假設。
+const ON_S = __ON_S__, OFF_S = __OFF_S__, DARK_MS = 20000;
+const now = Date.now();
+const iso = d => new Date(d + 8 * 3600e3).toISOString().replace(/\.\d{3}Z$/, '+08:00');
+const s = context.get('s') || { mode: 'AUTO', lamp: 'ON', fb: 'ON', scene: 'night', why: 'DARK_CONFIRMED', seq: 0, boot: now, darkAt: 0, lease: 0, amb: null };
+context.set('s', s);
+const base = () => { s.seq = Math.max(Date.now(), s.seq + 1);
+    return { schema_version: '1.1', device_id: 'esp01', site_id: 'sim-site', data_source: 'simulation',
+        boot_id: 'sim-01', seq: s.seq, timestamp: iso(Date.now()), time_valid: true }; };
+const pub = (kind, m) => node.send({ topic: 'guava/sim/esp01/' + kind, payload: JSON.stringify(m), qos: kind === 'telemetry' ? 0 : 1, retain: kind === 'status' });
+const strategy = () => s.scene === 'locked' ? 'BLOCKED' : s.mode === 'MANUAL' ? 'MANUAL' : s.scene === 'fault' ? 'S0' : 'NORMAL';
+const state = () => ({ ambient_health: s.scene === 'fault' ? 'MISSING' : 'VALID', control_strategy: strategy(), decision_reason: s.why,
+    schedule_valid: true, candidate_s1: null, candidate_s2: null, lamp_command: s.lamp, lamp_feedback: s.fb, mode: s.mode,
+    config_version: 'sim-c1', schedule_version: 3, normal_source: 'FIELD', calibration_source: 'CWA' });
+const event = (e, revision, phase, severity, why, extra) => pub('event', Object.assign(base(), state(), { event_id: e.id, revision, phase,
+    event_type: e.type, severity, decision_reason: why, started_at: e.at, recovered_at: null, action: e.action, basis: 'SIMULATION',
+    limitations: 'SIMULATED_DEVICE', command_id: e.cmd || null, notification_status: 'UNSENT', kind: 'event' }, extra || {}));
+const open = (type, action, cmd) => ({ id: 'esp01-sim-01-' + (++s.seq), type, action, cmd, at: iso(Date.now()) });
+function lamp(want, why, cmd) {
+    s.why = why;
+    if (s.lamp === want) return;                    // 燈況沒變就沒有燈具事件，與 D 裝置相同
+    s.lamp = want; s.fb = 'PENDING';
+    const e = open('LAMP_' + want, 'GREEN_' + want, cmd);
+    event(e, 1, 'REQUESTED', 'INFO', why);
+    setTimeout(() => {
+        if (s.lamp !== want) return event(e, 2, 'FAILED', 'WARNING', 'SUPERSEDED');
+        s.fb = want; event(e, 2, 'CONFIRMED', 'INFO', 'OPTICAL_MATCH'); }, 1000);
+}
+function endManual() { s.mode = 'AUTO'; s.lease = 0; s.darkAt = Date.now() + DARK_MS; lamp('OFF', 'MANUAL_ENDED'); }
+function auto() {
+    if (s.mode === 'MANUAL' && Date.now() >= s.lease) endManual();
+    if (s.mode === 'MANUAL') return;
+    if (s.scene === 'locked') lamp('OFF', 'GUARD_LOCK_RESTORED');
+    else if (s.scene === 'day') lamp('OFF', 'BRIGHT_CONFIRMED');
+    else if (s.scene === 'fault') lamp('ON', 'CWA_S0');
+    else if (Date.now() >= s.darkAt) lamp('ON', 'DARK_CONFIRMED');
+}
+function telemetry() {
+    pub('telemetry', Object.assign(base(), state(), { uptime_ms: Date.now() - s.boot, firmware_version: 'sim-fw',
+        ambient_raw: s.scene === 'fault' ? null : (s.scene === 'day' ? 3200 : 500) + Math.round(Math.random() * 100), ambient_lux: null, ambient_lux_estimated: null,
+        lux_model_version: null, lux_reference_type: null, lux_estimate_valid: false, ambient_sensor_ok: s.scene !== 'fault',
+        lamp_sensor_raw: s.lamp === 'ON' ? 2800 : 300, lamp_sensor_role: 'LAMP_FEEDBACK', ambient_aux_valid: false,
+        soil_raw: 1750, soil_relative_pct: null, temperature_c: 26, humidity_pct: 78,
+        channel_age_ms: { ambient: 0, lamp: 0, soil: 10, dht: 500 }, channel_health: { lamp: 'VALID', soil: 'VALID', dht: 'VALID' },
+        time_source: 'NTP', kind: 'telemetry' }));
+}
+if (msg.topic === 'tick') { auto(); telemetry(); }
+else if (msg.topic === 'online') {
+    pub('status', Object.assign(base(), { online: true, uptime_ms: now - s.boot, time_source: 'NTP', schedule_version: 3,
+        schedule_valid: true, active_event_ids: [], error: null, kind: 'status' }));
+} else if (msg.topic === 'scene') {
+    if (!['night', 'day', 'fault', 'locked', 'disabled'].includes(msg.payload)) return null;
+    if (s.mode === 'MANUAL') endManual();
+    s.scene = msg.payload; s.darkAt = Date.now() + DARK_MS;
+    if (s.scene !== 'fault') auto();                 // 先切換燈況，再結束感測異常
+    if (s.scene === 'fault' && !s.amb) { s.amb = open('AMBIENT_FAULT', 'S0'); event(s.amb, 1, 'DEGRADED', 'WARNING', 'AMBIENT_UNAVAILABLE'); }
+    else if (s.scene !== 'fault' && s.amb) { event(s.amb, 2, 'RECOVERED', 'RECOVERY', 'CLEARED', { recovered_at: iso(Date.now()) }); s.amb = null; }
+    auto();
+    if (s.scene === 'locked') event(open('LAMP_FAULT', 'LOCKED'), 1, 'FAILED', 'CRITICAL', 'GUARD_LOCK_RESTORED');
+    telemetry();
+} else {
+    let c; try { c = JSON.parse(msg.payload); } catch (e) { return null; }
+    if (c.kind !== 'command') return null;
+    const ack = (result, reason) => pub('ack', Object.assign(base(), { command_id: c.command_id, result, reason,
+        mode: s.mode, lamp_command: s.lamp, lamp_feedback: s.fb, kind: 'ack' }));
+    const op = c.operation, len = c.lease_until ? Date.parse(c.lease_until) - Date.parse(c.timestamp) : 0;
+    const no = c.target_boot_id !== 'sim-01' ? 'WRONG_BOOT' : s.scene === 'locked' ? 'SAFETY_LOCK'
+        : op === 'OFF' ? (len > OFF_S * 1000 ? 'LEASE_LIMIT' : '') : op !== 'ON' ? ''
+        : s.scene === 'disabled' ? 'MANUAL_DISABLED' : s.scene === 'fault' ? 'AMBIENT_FAULT' : s.scene === 'day' ? 'NOT_NIGHT'
+        : s.mode === 'MANUAL' && s.lamp === 'OFF' ? 'MANUAL_OFF_ACTIVE' : len > ON_S * 1000 ? 'LEASE_LIMIT' : '';
+    if (no) { ack('REJECTED', no); return null; }
+    ack('ACCEPTED', 'CORE_ACCEPTED');
+    setTimeout(() => {
+        if (op === 'AUTO') { if (s.mode === 'MANUAL') endManual(); }
+        else { s.mode = 'MANUAL'; s.lease = Date.parse(c.lease_until); lamp(op, 'MANUAL', c.command_id); }
+        ack('APPLIED', 'TARGET_SET');
+    }, 1500);
+}
+return null;""".replace("__ON_S__", str(ON_S)).replace("__OFF_S__", str(OFF_S))
+# 模擬排程：門檻沿用契約範例，日期改成今天前後三日，讓模擬站也能換算相對亮度；不保留（retain false）
+SIM_SCHEDULE = r"""const iso = d => new Date(d + 8 * 3600e3).toISOString().replace(/\.\d{3}Z$/, '+08:00');
+const now = Math.floor(Date.now() / 1000) * 1000, day = n => iso(now + n * 86400e3).slice(0, 10);
+const m = __SCHEDULE__;
+m.seq = now; m.timestamp = m.updated_at = m.calibration.frozen_at = iso(now);
+m.valid_until = day(2) + 'T00:00:00+08:00'; m.calibration.target_date = day(0);
+m.days.forEach((d, i) => { d.date = day(i - 1); for (const k of ['calc_sunrise', 'calc_sunset', 'cwa_sunrise', 'cwa_sunset']) d[k] = d.date + d[k].slice(10); });
+return { topic: 'guava/sim/esp01/schedule', payload: JSON.stringify(m), qos: 1, retain: false };""".replace("__SCHEDULE__", json.dumps(
+    json.loads((Path(__file__).resolve().parents[2] / "contracts/v1/examples/valid/schedule.json").read_text(encoding="utf8")), ensure_ascii=False))
 
 # ---------------------------------------------------------------- 節點組裝
 BP = [{"name": "Default", "px": "0", "cols": "6"}, {"name": "Desktop", "px": "1024", "cols": "12"}]
@@ -1089,7 +1304,8 @@ GROUPS = [  # id, page, name, width, order, showTitle
     (i2(60), i2(50), "即時感測", 7, 1, True), (i2(61), i2(50), "資料來源健康", 5, 2, True),
     (i2(62), i2(51), "綠光驅蛾燈", 7, 1, True), (i2(63), i2(51), "命令紀錄", 5, 2, True),
     (i2(64), i2(52), "日落排程與校正", 12, 1, True),
-    (i2(67), i2(53), "資料庫查詢", 12, 1, True), (i2(65), i2(53), "本次即時紀錄", 12, 2, True),
+    (i2(67), i2(53), "資料庫查詢", 12, 1, True), (i2(69), i2(53), "燈具事件與手動操作", 12, 2, True),
+    (i2(65), i2(53), "本次即時紀錄", 12, 3, True),
     (i2(66), i2(54), "系統元件", 12, 1, True),
     (i2(68), i2(55), "開燈時數與節能（T14）", 12, 1, True),
 ]
@@ -1099,6 +1315,7 @@ TEMPLATES = [  # id, group, name, format, wires
     (i2(70), i2(60), "即時感測（監控頁）", MON, []), (i2(71), i2(61), "來源健康", SRC, []),
     (i2(72), i2(62), "燈具控制（控制頁）", CTL, [CMD_ID]), (i2(73), i2(63), "命令紀錄", CMDS, []),
     (i2(74), i2(64), "日照排程卡", SCHED, []), (i2(75), i2(65), "歷史紀錄卡", HIST, []), (i2(76), i2(66), "設備診斷卡", DIAG, []),
+    (i2(79), i2(69), "燈具事件卡", EVENTS, []),
 ]
 STYLE_ID, THEMEW_ID, STATUS_ID = i2(80), i2(81), i2(90)
 # 發布命令：c644b40 起 i2(41) 被查詢節點占用，原 MQTT 輸出節點遺失、命令沒有送出；改用 i2(47) 補回
@@ -1131,9 +1348,7 @@ for n in flows:
     if n["id"] == "c300000000000000": n["disabled"] = bool(ARGS.no_sim_device)
     if n["id"] == "c300000000000000" and ARGS.no_sim_device: n["info"] = "與 D runner 聯測時停用，一次只啟動一個裝置"
     if n["id"] == "c300000000000004":
-        n["func"] = n["func"].replace("ambient_health: 'VALID', control_strategy: 'NORMAL',",
-                                      "ambient_health: 'VALID', control_strategy: s.mode === 'MANUAL' ? 'MANUAL' : 'NORMAL',")
-        assert "s.mode === 'MANUAL' ? 'MANUAL'" in n["func"]
+        n["func"] = SIM_DEVICE
 flows = [n for n in flows if n["id"] != PAGE]
 for pid, name, path, icon, order in PAGES:
     flows.append({**base_page, "id": pid, "name": name, "path": path, "icon": icon, "order": order, "breakpoints": BP})
@@ -1142,7 +1357,8 @@ for gid, page, name, width, order, title in GROUPS:
                   "showTitle": title, "className": "", "visible": "true", "disabled": "false", "groupType": "default"})
 SIM_NOTE = ("資料標記為 simulation，來自聯測裝置（C 模擬裝置已停用），不能當實測結果。" if ARGS.no_sim_device
             else "目前沒有連接實體裝置，數值由 C 的模擬裝置產生。")
-TEMPLATES = [(tid, gid, name, fmt.replace("__ROOT__", ROOT).replace("__SIM_NOTE__", SIM_NOTE), wires)
+TEMPLATES = [(tid, gid, name, fmt.replace("__ROOT__", ROOT).replace("__SIM_NOTE__", SIM_NOTE).replace("__CMD_LOCKED__", "true" if CMD_LOCKED else "false")
+              .replace("__ON_TXT__", dur(ON_S)).replace("__OFF_TXT__", dur(OFF_S)), wires)
              for tid, gid, name, fmt, wires in TEMPLATES]
 for k, (tid, gid, name, fmt, wires) in enumerate(TEMPLATES):
     flows.append({"id": tid, "type": "ui-template", "z": TAB2, "group": gid, "page": "", "ui": "", "name": name,
@@ -1224,7 +1440,51 @@ flows.append({"id": DEDUP_ID, "type": "function", "z": "c300000000000000", "name
                       "seen.push(id); if (seen.length > 50) seen.shift(); context.set('seen', seen);\nreturn msg;",
               "outputs": 1, "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 330, "y": 200,
               "wires": [["c300000000000004"]]})
+# 模擬裝置情境按鈕與模擬排程（同分頁，--no-sim-device 時一併停用）
+SIM_TAB, SIM_DEV, SIM_OUT = "c300000000000000", "c300000000000004", "c300000000000005"
+SCENES = [("night", "情境：夜間正常"), ("day", "情境：白天"), ("fault", "情境：環境光拔線"), ("locked", "情境：異常重置鎖定"), ("disabled", "情境：未開放手動開燈")]
+SIM_IDS = ["c3000000000000%02d" % (20 + k) for k in range(len(SCENES) + 2)]
+flows = [n for n in flows if n["id"] not in SIM_IDS]
+def inject(nid, name, topic, payload, y, once, wire):
+    return {"id": nid, "type": "inject", "z": SIM_TAB, "name": name, "props": [{"p": "topic", "vt": "str"}, {"p": "payload"}],
+            "repeat": "", "crontab": "", "once": once, "onceDelay": "1", "topic": topic, "payload": payload, "payloadType": "str",
+            "x": 140, "y": y, "wires": [[wire]]}
+for k, (scene, name) in enumerate(SCENES):
+    flows.append(inject(SIM_IDS[k], name, "scene", scene, 260 + 40 * k, False, SIM_DEV))
+flows.append(inject(SIM_IDS[-2], "模擬排程", "schedule", "", 480, True, SIM_IDS[-1]))
+flows.append({"id": SIM_IDS[-1], "type": "function", "z": SIM_TAB, "name": "產生模擬排程", "func": SIM_SCHEDULE, "outputs": 1,
+              "timeout": 0, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 340, "y": 480, "wires": [[SIM_OUT]]})
 ids = [n["id"] for n in flows]
 assert len(ids) == len(set(ids)), "duplicate id"
+# 「C MQTT 入庫」分頁版面：只改座標，不改節點或連線。主線一排、通知一排、除錯與狀態一排。
+LAYOUT = {
+    "c100000000000002": (130, 100),   # 訂閱
+    "c100000000000003": (320, 100),   # 封裝入庫行
+    "c100000000000004": (510, 100),   # ingest.py
+    "c100000000000005": (700, 100),   # 分流結果
+    "c100000000000006": (900, 60),    # 入庫成功（debug）
+    "c100000000000007": (900, 100),   # 拒收（debug）
+    "c100000000000010": (900, 200),   # 已驗證事件交 D
+    NOTIFY_INST: (1100, 200),         # D 通知（模擬）
+    NRES_ID: (1290, 200),             # 通知結果 → 回 ingest 寫入 notifications
+    "c100000000000008": (700, 300),   # ingest 錯誤與結束碼（debug）
+    "c200000000000090": (320, 300),   # 入庫節點狀態
+}
+# 「C Dashboard」分頁：卡片依頁面順序成一欄、兩張燈控卡相鄰並接右側的建立命令／發布命令，
+# 平台狀態置於卡片欄中段，樣式與查詢／節能各一排在下方。同樣只改座標。
+CARDS = [i2(24), i2(21), i2(22), i2(72), i2(25), i2(73), i2(70), i2(71), i2(74), i2(75), i2(76), i2(79)]
+LAYOUT.update({cid: (660, 40 + 40 * k) for k, cid in enumerate(CARDS)})
+LAYOUT.update({
+    i2(23): (150, 240),               # 每 5 秒檢查逾時
+    STATE_ID: (390, 240),             # 平台狀態
+    CMD_ID: (920, 140),               # 建立命令（接兩張燈控卡）
+    i2(47): (1110, 140),              # 發布命令
+    i2(80): (150, 560), i2(81): (390, 560),                                   # 全站樣式、主題切換鈕
+    i2(77): (150, 640), i2(41): (390, 640), i2(42): (640, 640), i2(43): (880, 640),   # 歷史查詢
+    i2(78): (150, 700), i2(44): (390, 700), i2(45): (640, 700), i2(46): (880, 700),   # 節能估算
+})
+for n in flows:
+    if n["id"] in LAYOUT and n.get("z") in (TAB1, TAB2):
+        n["x"], n["y"] = LAYOUT[n["id"]]
 LAB.write_text(json.dumps(flows, ensure_ascii=False, indent=2), encoding="utf8")
 print("platform nodes", len(flows))

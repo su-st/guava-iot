@@ -63,7 +63,18 @@ def local_iso(utc):
     return datetime.fromisoformat(utc).replace(tzinfo=timezone.utc).astimezone(TPE).isoformat()
 
 
-def summary(kind, m):
+_R = json.loads((Path(__file__).resolve().parents[1] / "reasons.json").read_text(encoding="utf8"))
+ACK_REASON, TRIGGER = _R["ack"], _R["trigger"]
+
+
+def triggers(db):
+    """事件觸發原因只在第 1 版；後續版本的 decision_reason 會變成光學結果。"""
+    return {(b, e): TRIGGER.get(w, w) for b, e, w in db.execute(
+        "SELECT boot,json_extract(body,'$.event_id'),json_extract(body,'$.decision_reason') FROM messages "
+        "WHERE kind='event' AND json_extract(body,'$.revision')=1")}
+
+
+def summary(kind, m, trigger=None):
     """一行中文摘要；欄位缺漏時顯示未知，不補造數值。"""
     g = lambda k: m.get(k)
     if kind == "telemetry":
@@ -73,11 +84,11 @@ def summary(kind, m):
     if kind == "status":
         return f"{'上線' if g('online') else '離線'}・時間來源 {g('time_source') or '未知'}・排程版本 {g('schedule_version')}"
     if kind == "event":
-        return f"{g('event_type')}・{g('phase')}・{g('severity')}（{g('event_id')} 第 {g('revision')} 版）"
+        return f"{g('event_type')}・{g('phase')}・{g('severity')}・觸發 {trigger or '未知'}（{g('event_id')} 第 {g('revision')} 版）"
     if kind == "command":
         return f"{OPERATION.get(g('operation'), g('operation'))}（{g('command_id')}）"
     if kind == "ack":
-        return f"{RESULT.get(g('result'), g('result'))} {g('reason')}（{g('command_id')}）・燈旁回饋 {ONOFF.get(g('lamp_feedback'), '未知')}"
+        return f"{RESULT.get(g('result'), g('result'))} {ACK_REASON.get(g('reason'), g('reason'))}（{g('command_id')}）・燈旁回饋 {ONOFF.get(g('lamp_feedback'), '未知')}"
     if kind == "schedule":
         return f"排程版本 {g('schedule_version')}・來源 {g('source')}・有效至 {g('valid_until')}"
     return ""
@@ -106,13 +117,14 @@ def query(db, params):
         sql = ("SELECT id,device,boot,kind,seq,occurred,received,body FROM messages"
                + (" WHERE " + " AND ".join(where) if where else "")
                + " ORDER BY julianday(occurred) DESC, id DESC LIMIT ?")
+        first = triggers(db) if p["kind"] in ("all", "event") else {}
         for rid, dev, boot, kind, seq, occ, rec, body in db.execute(sql, args + [take]):
             try:
                 m = json.loads(body)
             except ValueError:
                 m = {}
             rows.append({"id": rid, "kind": kind, "device": dev, "boot": boot, "seq": seq,
-                         "occurred": occ, "received": local_iso(rec), "summary": summary(kind, m), "body": body})
+                         "occurred": occ, "received": local_iso(rec), "summary": summary(kind, m, first.get((boot, m.get("event_id")))), "body": body})
     if p["kind"] in ("all", "reject"):
         where, args = [], []
         if p["since"]:
@@ -150,6 +162,8 @@ def export_csv(db, params, out):
 
 
 def main(argv=None):
+    if hasattr(sys.stderr, "reconfigure"):  # cp950 環境下 argparse 中文錯誤也用 UTF-8
+        sys.stderr.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", default=str(DEFAULT_DB))
     ap.add_argument("--q", help="base64 JSON 查詢參數（Node-RED 用）")
