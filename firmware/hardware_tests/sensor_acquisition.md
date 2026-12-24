@@ -5,7 +5,7 @@
 基於 A 58c8f54，與 D e028576 的 hardware.hpp 相容；不改契約、核心、MQTT、正式啟動安全閘、board.example.h 或其他組員檔案。本階段不是完整 Hardware 實作，不包含致動、OLED render 或光學判定。只在已核對的低壓桌面原型用獨立 sketch 實測。
 
 - sensor_acquisition.hpp：SensorSource 提供各通道 Sample 與單調時鐘；SensorAcquisition 控制兩組獨立採集排程、保留原始時間並交 SensorSampler。poll(mono_ms) 是唯讀，不會觸發採樣、更新時間或輸出。raw() 為原始快照；健康、方向、時效由 SensorSampler 依注入 profile 處理。
-- esp32_sensor_source.hpp：已測原型 GPIO34/33/32（12 位元 ADC）及 GPIO27（DHT11/Adafruit DHT）；明示 begin(true) 才初始化，預設不初始化。未啟用時直接讀取回傳 Missing。該 begin 不是正式安全閘，不應由 production 入口自行放行；本類不讀寫 GPIO18/25。
+- esp32_sensor_source.hpp：GPIO34/35/32（12 位元 ADC；燈旁原為已測的 33，2026-12-23 改 35，實板待驗）及 GPIO27（DHT11/Adafruit DHT）；明示 begin(true) 才初始化，預設不初始化。未啟用時直接讀取回傳 Missing。該 begin 不是正式安全閘，不應由 production 入口自行放行；本類不讀寫 GPIO18/25。
 - 明示配置 AcquisitionTiming，兩組皆預設停用（0）；DHT 正間隔至少 2500 ms（延續已實測程式），非法設定不採集。每批從完成時間計算下一次間隔，不補跑錯過的採樣。沒有人工 delay 等待下一批；實際 DHT 函式庫讀取可能阻塞，D 須測量並與控制迴圈安排合適的執行任務及同步。
 - 讀取 ADC 後記下實際完成時間，DHT 溫、濕共用該批次完成時間；讀不到數字的 DHT 通道標 Missing，未新採樣的通道保留時間。單次 ADC 0/4095 由 sampler 標 Suspect，浮接不等於低值；不宣稱自動斷線判定。時鐘回退或負值（refresh 邊界偵測）清除快照並鎖定，重新初始化需由 D 核對開機期。正式單調時鐘要能跨 millis 回繞。
 - D 使用同一時基（毫秒）供來源以及 refresh 後的 poll，不能使用 UTC 或另一開機期；現有核心以秒欄位 mono*1000 比較毫秒樣本時間，D 需明確處理同秒截斷造成的未來樣本問題，不把採樣時間篡改成整秒或刷新成查詢時間。

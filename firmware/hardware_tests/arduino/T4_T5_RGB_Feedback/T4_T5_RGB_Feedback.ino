@@ -1,6 +1,6 @@
 #include <esp_system.h>
 const int ambientPin = 34;
-const int lampPin = 33;
+const int lampPin = 35;
 const int ledPin = 18;
 bool running = false;
 bool lampOn = false;

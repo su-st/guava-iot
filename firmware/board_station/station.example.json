@@ -5,7 +5,7 @@
   "mode": "station_read",
   "gpio": {
     "ambient": 34,
-    "lamp": 33,
+    "lamp": 35,
     "soil": 32,
     "dht": 27,
     "sda": 21,

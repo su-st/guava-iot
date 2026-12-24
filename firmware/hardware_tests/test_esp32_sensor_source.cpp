@@ -31,7 +31,7 @@ int main() {
         check(ambient.health == Health::Valid && ambient.value == 2000 &&
               stub_arduino::last_pin == 34, "environment pin");
         auto lamp = source.readAdc(AdcChannel::Lamp);
-        check(lamp.value == 2000 && stub_arduino::last_pin == 33 &&
+        check(lamp.value == 2000 && stub_arduino::last_pin == 35 &&
               lamp.sampled_ms > ambient.sampled_ms, "lamp pin and stamp");
         stub_arduino::adc_value = 4095;
         auto soil = source.readAdc(AdcChannel::Soil);

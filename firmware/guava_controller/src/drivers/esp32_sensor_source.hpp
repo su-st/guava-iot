@@ -43,7 +43,7 @@ public:
         int pin;
         switch (channel) {
             case AdcChannel::Ambient: pin = 34; break;
-            case AdcChannel::Lamp: pin = 33; break;
+            case AdcChannel::Lamp: pin = 35; break; // 原 GPIO33，2026-12-23 實板拔線讀值異常而改
             case AdcChannel::Soil: pin = 32; break;
             default: return noSensorSample();
         }

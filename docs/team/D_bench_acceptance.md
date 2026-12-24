@@ -34,7 +34,7 @@ $env:PYTHONPATH='.'
 每步記錄時間、韌體與平台提交、測試者、預期、結果及證據位置。帳密、實測資料庫、原圖、完整 boot、序列與網路設定只存本機私人目錄。異常直接跳到第 15 步。
 
 1. **D＋A 確認板型**。ESP32S NodeMCU-32S 38 pin，PlatformIO nodemcu-32s，Arduino-ESP32 2.0.17、ArduinoJson 7.4.2、DHT 1.4.7、Unified Sensor 1.2.0。OLED 獨立程式使用 GFX 2.0.1、SSD1306 2.5.18。A 實測用 Arduino-ESP32 4.0.0，D 交叉編譯為 2.0.17。兩邊來源碼記錄預設 11 dB，尚未用獨立電壓校正。先核對板標、USB 埠和實際版本，不要直接跨版本燒錄。
-2. **A 斷電核線**。環境 34、燈旁 33、電阻叉式土壤 32、DHT11 27、OLED 21/22。確認 12 bit、衰減、AO 電壓、地參考、供電能力及感測器型號。GPIO18 共陽 RGB 低亮高滅，不得同接 WS2812。25 僅預留。未確認負載和供電前保持輸出物理隔離。
+2. **A 斷電核線**。環境 34、燈旁 35（2026-12-23 由 33 改）、電阻叉式土壤 32、DHT11 27、OLED 21/22。確認 12 bit、衰減、AO 電壓、地參考、供電能力及感測器型號。GPIO18 共陽 RGB 低亮高滅，不得同接 WS2812。25 僅預留。未確認負載和供電前保持輸出物理隔離。
 3. **D 唯讀建置及序列**。只選 station_read。預設缺站台時應印 NO_STATION，不會啟用輸入。獲實板授權後，在 Git 外的私人設定提供 private_station.hpp，定義回傳長生命週期 const Station* 的 localStation()，按 firmware/board_station/station.hpp 填入確認值。私有編譯設定才加 GUAVA_LOCAL_STATION 及私人 include，保持 RGB 關閉。Station 需要輸入核對旗標、實測方向、週期與時效、非零 profile、可信時鐘窗與策略。若未核定則停留離線建置。此次不提供自動上傳目標。另經組長核准後，用已核對的 ESP32 燒錄工具選正確 COM、板型與該次建置清單中的 bootloader、分割表及應用映像和位址，二次核對後寫入，禁止猜位址或清除 NVS。重啟以 115200 監看序列。禁止解除 Mock 上傳閘。
 4. **A 核對 ADC**。記錄三路 raw、溫濕度及 ms。單獨遮蔽兩顆光敏，越亮 raw 越低。讀取完成才產生時戳，DHT 兩次採樣至少間隔 2500 ms。對照 A 的獨立程式。未校正土壤只報 raw，飽和不可當乾度。只在核對 3.3V I²C 後設定 oledVerified。A 的 HardwareAdapter.poll 已計算回饋，D 同輪共用，不再重計。核對 OLED CMD 和 FB 分列顯示。
 5. **D 看連線與時間**。本機設定輸入私有 Wi-Fi、指定 SNTP 及可信主機 boot。確認 wifi=1 後 utc 從 0 變為合理 Unix 秒，對照臺灣當地時間。時鐘失效、跳時或過期不得開燈。記錄冷啟動、連線、DHT 採集及斷線重送前後的 heap、min、block、stack、cycle。序列為抽樣，另量最壞迴圈、各任務堆疊及長期漂移。
@@ -76,7 +76,7 @@ $env:PYTHONPATH='.'
 
 1. 整合目標為 NodeMCU-32S，Arduino-ESP32 2.0.17，DIO 40 MHz，4 MB。這是聯測候選，A 的 Arduino-ESP32 4.0.0 實測證據仍保留。先向 A 取得原 FQBN、編譯日誌、Flash 大小與分割表、原獨立映像和復原方案。D 預設 default.csv 的 NVS 起點 0x9000、長度 0x5000，OTA 資料 0xe000，app0 0x10000、app1 0x150000，各 0x140000。須比對實際板與產出分割表，不能據此猜燒錄位址。
 2. 2.0.17 的 cores/esp32/esp32-hal-misc.c 在 setup 前遇到 NO_FREE_PAGES 或 NEW_VERSION_FOUND 會嘗試擦除整個 NVS。命名空間隔離無法防止。原板 NVS 版本、私有備份與復原可行性未核對，或分割不符，都不得啟動降版映像。不可用擦除排錯。
-3. A 僅複驗 ADC1 34/33/32、12 bit 與衰減設定（A 記錄預設 11 dB，確認兩套實際設定及同光源明暗趨勢，保留 raw）、27 DHT11 確認間隔至少 2500 ms 且連續更新、21/22 I²C OLED 初始化與刷新。土壤仍用電阻叉式，未校正不報百分比。唯讀不接輸出，GPIO18 共陽 RGB 與 WS2812 互斥，25 預留。毋須重跑全部光照實驗。
+3. A 僅複驗 ADC1 34/35/32（燈旁原為 33）、12 bit 與衰減設定（A 記錄預設 11 dB，確認兩套實際設定及同光源明暗趨勢，保留 raw）、27 DHT11 確認間隔至少 2500 ms 且連續更新、21/22 I²C OLED 初始化與刷新。土壤仍用電阻叉式，未校正不報百分比。唯讀不接輸出，GPIO18 共陽 RGB 與 WS2812 互斥，25 預留。毋須重跑全部光照實驗。
 4. 正常韌體不建立空白紀錄。首次維護只允許已確認從未配置的裝置，先隔離電源負載與網路、核對板號與備份、由 D 和 A 複核 profile 與模式、取得獨立授權。離線維護介面 provisionBlank 以板上實讀 eFuse 識別、核准設定與模式對照 FirstUse，只在對應命名空間確定不存在時寫入初始 OFF 並讀回比對。缺失不等於新板，無法證明來源就停。首次程序目前只有介面與 stub 測試，未交付板上維護入口。既有第四批紀錄未綁定板號，不自動遷移或清鎖。任何錯誤、已有紀錄或鎖均停止，保存證據。重新啟動及斷電回讀須另驗。
 5. station_read 無 LampDriver.begin，OFF 只表達停控，Unknown 不冒充光學熄滅，無致動也不因逾時新增燈故障。READ_ONLY / NO_ACTUATOR 表示僅採集；GUARD_UNINITIALIZED_OR_INVALID 或 LOCKED 僅允許受限觀察。station_rgb 仍須授權 beginOff，光學未知逾時照常鎖定，ON 一律拒絕。每 boot 最多 48 筆不同命令，滿後新命令觸發 LEDGER_FULL 停控，禁止以重啟規避。停機舊讀值失效。
 6. Session 保留八筆一般空間與兩組各七筆的上限，共 22 筆，事件本文每筆至多 4096 B，最壞本文合計 90112 B，另計字串配置、JSON、網路佇列、SDK 與任務堆疊。每輪最多交付三筆，優先 CRITICAL，壅塞高水位先保留已開案的終態。超額未發開案若先恢復就整案捨棄並報 OUTBOX_GAP。失時無可信終態報 RECONCILE，LOCKED 與 OUTBOX_GAP 優先。需現場測 heap、min、block、stack 及長斷線，Session 交付不代表 Broker PUBACK 或平台入庫，重啟不保留 RAM 待送事件。

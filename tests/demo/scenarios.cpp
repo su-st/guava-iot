@@ -20,6 +20,7 @@ constexpr int margin=1800;
 struct World final : SensorSource {
     float ambient=1800, dark=3300, bright=1200;
     bool ambientIn=true, lampIn=true, broken=false;
+    float pulled=-1; // 燈旁拔線時的固定讀值；負值沿用 T7 浮接範圍
     bool inverted=false; // 模擬「主動輸出 OFF 仍亮、高阻才滅」。跳帽誤插 L 且 IN 下拉時高阻也關不掉，不在此模型內。外部電阻使高阻時不動作
     int loose=0;
     bool pin() const {
@@ -39,7 +40,7 @@ struct World final : SensorSource {
         loose=(loose+37)%206;
         float v=2100;
         if (c==AdcChannel::Ambient) v=ambientIn?ambient:loose;
-        if (c==AdcChannel::Lamp) v=!lampIn?103+loose:lit()?bright:dark;
+        if (c==AdcChannel::Lamp) v=!lampIn?(pulled>=0?pulled:103+loose):lit()?bright:dark;
         return {v,Health::Valid,T};
     }
     DhtSamples readDht() override { return {{25,Health::Valid,T},{60,Health::Valid,T}}; }
@@ -79,8 +80,8 @@ struct Rig {
     }
     static MemoryStore guarded(int reset) { MemoryStore m; m.guard.locked=!cleanStart(reset); return m; } // 與 main.cpp 相同
     static DemoGate allowed() { DemoGate g; g.supervised=g.lowVoltageOnly=g.bootOffVerified=true; g.maxOnMs=600000; return g; }
-    Rig(std::string n,int64_t at,DemoGate g=allowed(),int64_t manual=0,int reset=powerOnReset)
-        : name(std::move(n)),start(at),optics(shielded()),lamp(relay,mono,optics),
+    Rig(std::string n,int64_t at,DemoGate g=allowed(),int64_t manual=0,int reset=powerOnReset,OpticalProfile p=shielded())
+        : name(std::move(n)),start(at),optics(p),lamp(relay,mono,optics),
           adapter(world,{4095,LightDirection::BrighterLower,1500,6000},{200,2500},lamp,screen),hw(adapter,g,optics),
           store(guarded(reset)),app(hw,store,{at-86400,at+864000,14400,2},{margin,-1},{0,0,20,10,5,600,5,3},{5,3}),
           session(app,Identity{"dev-"+name,"demo-host",30,600,"demo-test"}) {
@@ -204,6 +205,28 @@ void lampFaults() {
         r.world.lampIn=true; r.world.broken=false; r.world.dark=3300;
         r.run(40);
         r.check(!r.on(),"未重新上電不自動恢復");
+    }
+}
+// 12/23 核定的燈旁範圍：拔線 0、亮 300～600、滅 1000～2000。拔線讀值不是剛好 0 時也要關燈鎖定。
+void lampPulled() {
+    auto p=Rig::shielded();
+    p.disconnected_max=0; p.on_min=300; p.on_max=600; p.off_min=1000; p.off_max=2000;
+    for (float v:{0.f,1.f,18.f,39.f,299.f,300.f,368.f}) for (bool lit:{true,false}) {
+        const bool caught=v<300 || !lit; // 落在亮燈範圍且燈亮時無從分辨，只能靠拔線讀值低於 300
+        Rig r("pull"+std::to_string(int(v))+(lit?"on":"off"),sunset+600,Rig::allowed(),0,powerOnReset,p);
+        r.world.bright=450; r.world.dark=1600; r.world.ambient=lit?3400:1200;
+        r.run(25);
+        r.check(r.on()==lit && !r.app.blocked(),"拔線前狀態");
+        r.world.pulled=v; r.world.lampIn=false;
+        int n=0;
+        while (n<200 && !r.app.blocked()) { r.step(); ++n; }
+        r.check(r.app.blocked()==caught,caught?"拔線應鎖定":"已知限制：讀值落在亮燈範圍");
+        if (caught) r.check(n<=62 && !r.on(),"約 6 秒內關燈並鎖定");
+        std::cerr<<"拔線讀值 "<<v<<(lit?" 燈亮":" 燈滅")<<"："<<(r.app.blocked()?"鎖定，秒數 ":"未鎖定，已觀察 ")<<n/10.0<<"\n";
+        if (!caught) continue;
+        r.world.ambient=3400;
+        r.run(40);
+        r.check(!r.on() && r.app.blocked(),"鎖定後即使變暗也不再開燈");
     }
 }
 void gates() {
@@ -487,7 +510,7 @@ int main(int argc,char** argv) {
     std::ifstream f(argc>1?argv[1]:"");
     plan={std::istreambuf_iterator<char>(f),{}};
     if (plan.empty()) { std::cerr<<"缺少排程\n"; return 2; }
-    video(); whileOn(); lampFaults(); gates(); invalidTime(); cutoff(); covered(); phaseOne(); manualOn(); manualRefused(); manualLimits();
+    video(); whileOn(); lampFaults(); lampPulled(); gates(); invalidTime(); cutoff(); covered(); phaseOne(); manualOn(); manualRefused(); manualLimits();
     polarity(); abnormalReset(); resync(); skew(); ledger();
     std::cerr<<(failures?"FAILED ":"demo scenarios OK ")<<failures<<"\n";
     return failures!=0;

@@ -6,7 +6,7 @@
 #include <DHT.h>
 
 constexpr int ambientPin = 34;
-constexpr int lampPin = 33;
+constexpr int lampPin = 35;
 constexpr int soilPin = 32;
 constexpr int dhtPin = 27;
 constexpr int sdaPin = 21;

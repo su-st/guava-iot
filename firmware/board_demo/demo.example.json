@@ -3,7 +3,7 @@
     "board": "nodemcu-32s",
     "device_id": "esp01",
     "source": "measured",
-    "gpio": {"ambient": 34, "lamp": 33, "soil": 32, "dht": 27, "sda": 21, "scl": 22},
+    "gpio": {"ambient": 34, "lamp": 35, "soil": 32, "dht": 27, "sda": 21, "scl": 22},
     "isolated": false,
     "oled": false,
     "efuse_hex": "",
