@@ -33,16 +33,16 @@ class NotifyTests(unittest.TestCase):
         self.assertCountEqual([x["level"] for x in notices], ["WARNING","INFO","RECOVERY","INFO","CRITICAL"])
         self.assertEqual(len({x["retry_key"] for x in notices}),5)
         critical = next(x for x in notices if x["level"]=="CRITICAL")
-        self.assertIn("開燈未獲確認",critical["text"])
+        self.assertIn("開燈未獲確認",critical["detail"])
         self.assertEqual(critical["command_id"],"c9")
         opened, closed = [next(x for x in notices if x["level"]==level)
                           for level in ("WARNING","RECOVERY")]
         self.assertEqual(opened["event_id"],closed["event_id"])
-        self.assertIn("氣象署 S0",opened["text"])
-        self.assertIn("持續 4 秒",closed["text"])
-        self.assertIn("AUTO/S0 → AUTO/NORMAL",closed["text"])
+        self.assertIn("氣象署 S0",opened["detail"])
+        self.assertIn("持續 4 秒",closed["detail"])
+        self.assertIn("AUTO/S0 → AUTO/NORMAL",closed["detail"])
         for action in ("開燈","關燈"):
-            self.assertTrue(any(action+"已由光學回饋確認" in x["text"] for x in notices))
+            self.assertTrue(any(action+"已由光學回饋確認" in x["detail"] for x in notices))
 
     def test_policy_and_retry(self):
         subprocess.run(["node","--test","tests/core/line.test.cjs"],check=True,timeout=15)

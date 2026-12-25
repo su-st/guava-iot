@@ -100,7 +100,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(fault["candidate_s1"])
         self.assertEqual(fault["candidate_s1"]["decision"],"ON")
         self.assertEqual(fault["candidate_s2"]["reason"],"B_UNUSABLE")
-        self.assertIn("B_UNUSABLE",notices(d, [fault])[0]["body"])
+        self.assertIn("B_UNUSABLE",notices(d, [fault])[0]["detail"])
         self.assertEqual(d.state.strategy,"S0")
 
     def test_d08_ack_in_flight(self):
@@ -165,12 +165,12 @@ class Integration(unittest.TestCase):
             d.tick(t,lit=True)
         rows=[x for x in d.log if x["kind"] in ("event","status")]
         job=next(j for j in notices(d, rows) if j["phase"]=="RECOVERED")
-        text=json.loads(job["body"])["messages"][0]["text"]
+        text=job["detail"]
         self.assertIn("其餘未解除項目 無",text)
         self.assertIn("待對帳",text)
         no_status=next(j for j in notices(d, events(d)) if j["phase"]=="RECOVERED")
-        self.assertIn("待對帳",no_status["body"])
-        self.assertNotIn("其餘未解除項目 時間失效",no_status["body"])
+        self.assertIn("待對帳",no_status["detail"])
+        self.assertNotIn("其餘未解除項目 時間失效",no_status["detail"])
         self.assertFalse(any(e["phase"]=="RECOVERED" for e in events(d,"TIME_FAULT")))
 
     def test_d08_transport(self):

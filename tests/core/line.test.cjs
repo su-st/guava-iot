@@ -16,6 +16,7 @@ const recovery={...base,event_type:'AMBIENT_FAULT',event_id:'a',phase:'RECOVERED
 const empty=()=>({incidents:{},jobs:{}});
 const add=(s,m=fault,route=topic)=>register(s,route,m,cfg,randomUUID,0,false);
 const text=j=>JSON.parse(j.body).messages[0].text;
+const detail=j=>j.detail;
 
 // 用實際匯出的 Function 模擬跨部署共用帳本及殘留的舊計時器。
 function retryFixture() {
@@ -152,24 +153,24 @@ test('未確認不報已亮，逾時須處理，失時不造時間',()=>{
     assert(!add(s,{...base,lamp_feedback:'UNKNOWN'}).job);
     const {job}=add(s,{...base,phase:'FAILED',lamp_feedback:'OFF',severity:'WARNING'});
     assert.equal(job.level,'CRITICAL');
-    assert.match(text(job),/開燈未獲確認/);
+    assert.match(detail(job),/開燈未獲確認/);
     assert(!add(s,{...base,revision:3}).job);
     const badClock=add(s,{...fault,event_id:'clock',event_type:'TIME_FAULT',time_valid:false,
         timestamp:null,started_at:null,control_strategy:'BLOCKED',lamp_command:'OFF',phase:'FAILED'});
-    assert.match(text(badClock.job),/時間無效/);
+    assert.match(detail(badClock.job),/時間無效/);
 });
 
 test('故障、候選預估、持續去重、仍未解除及復發',()=>{
     const s=empty();
     const {job}=add(s,{...fault,candidate_s1:{available:true,decision:'ON',at:base.timestamp,reason:'S1_READY'},
         candidate_s2:{available:false,decision:'S0',at:null,reason:'B_UNUSABLE'}});
-    assert.match(text(job),/候選預估.*S1_READY.*B_UNUSABLE/);
+    assert.match(detail(job),/候選預估.*S1_READY.*B_UNUSABLE/);
     assert(!add(s).job);
     assert(!add(s,{...fault,revision:2}).job);
     add(s,{...fault,event_id:'net',event_type:'OFFLINE'});
     const done=add(s,{...recovery,revision:3}).job;
-    assert.match(text(done),/持續 60 秒/);
-    assert.match(text(done),/其餘未解除項目 裝置連線中斷/);
+    assert.match(detail(done),/持續 60 秒/);
+    assert.match(detail(done),/其餘未解除項目 裝置連線中斷/);
     assert(!add(s,{...recovery,revision:4}).job);
     assert(!add(s,{...fault,revision:5}).job);
     assert(add(s,{...fault,event_id:'again'}).job);
@@ -222,4 +223,71 @@ test('寫入失敗不推播，拒絕外部收件人，已恢復不再重送舊�
     attempt(job,2000,receiver,()=>{},delays);
     assert.equal(job.outcome,'SUPERSEDED');
     assert.equal(receiver.calls.length,0);
+});
+
+test('LINE 只有簡單短句：最多四行、沒有英文，完整內容留在紀錄',()=>{
+    const at='2026-12-24T20:54:10+08:00';
+    const lampJob=(on,reason,change={})=>{
+        const s=empty(), type=on?'LAMP_ON':'LAMP_OFF', state=on?'ON':'OFF';
+        const m={...base,event_type:type,event_id:'x',timestamp:at,started_at:at,seq:8,
+            lamp_command:state,lamp_feedback:'UNKNOWN',decision_reason:reason,...change};
+        add(s,{...m,phase:'REQUESTED',revision:1});
+        return add(s,{...m,phase:'CONFIRMED',revision:2,seq:9,lamp_feedback:state,decision_reason:'OPTICAL_MATCH'}).job;
+    };
+    const check=(job,...rows)=>{
+        assert.equal(text(job),['測試中',...rows].join('\n'));
+        assert(rows.length<=4 && !/[A-Za-z]/.test(text(job)));
+        assert(job.detail.includes(job.event_id) && job.detail.includes(job.reason));
+        assert(!job.body.includes(job.detail.split('\n')[1]));
+    };
+    for (const [on,reason,why] of [[1,'SUNSET_REACHED','天黑了'],[1,'DARK_CONFIRMED','天黑了'],
+        [0,'BRIGHT_CONFIRMED','變亮了'],[0,'CUTOFF_REACHED','快天亮了'],[1,'CWA_S0','光線感應器沒反應，改看氣象署時間，現在已經日落'],
+        [0,'CWA_S0','光線感應器沒反應，改看氣象署時間，現在還沒日落'],[1,'MANUAL','有人按了開關'],[0,'MANUAL','有人按了開關'],
+        [0,'MANUAL_ENDED','改回自動了'],[0,'AUTO_OFF','現在不用開燈'],[0,'SAFETY_LOCK','燈怪怪的'],
+        [0,'NO_USABLE_PAIR','不知道幾點天黑'],[0,'NEW_REASON','還不知道']])
+        check(lampJob(on,reason),on?'🟢 燈亮了':'⚪ 燈關了','晚上 8:54','因為：'+why);
+    for (const [hhmm,shown] of [['00:05','半夜 12:05'],['06:06','早上 6:06'],['12:30','中午 12:30'],['17:20','下午 5:20'],['18:00','晚上 6:00']]) {
+        const t='2026-12-24T'+hhmm+':00+08:00';
+        assert.equal(text(lampJob(1,'MANUAL',{timestamp:t,started_at:t})).split('\n')[2],shown);
+    }
+    const dawn='2026-12-25T06:06:00+08:00';
+    check(lampJob(0,'CWA_S0',{timestamp:dawn,started_at:dawn}),'⚪ 燈關了','早上 6:06','因為：光線感應器沒反應，改看氣象署時間，現在快日出了');
+    const one=change=>add(empty(),{...fault,...change}).job;
+    const top='🟡 光線感應器沒有反應', eye=[top,'現在不知道天色亮還是暗'], cwa=[top,'已改看氣象署的日落時間'], wire='請去看看感應器的線有沒有掉';
+    const at2=(day,t,on)=>({timestamp:day+'T'+t+':00+08:00',started_at:day+'T'+t+':00+08:00',lamp_command:on?'ON':'OFF'});
+    check(one(at2('2026-12-24','20:54',1)),...cwa,'現在已經日落，燈會開著',wire);
+    check(one(at2('2026-12-25','02:00',1)),...cwa,'現在已經日落，燈會開著',wire);
+    check(one(at2('2026-12-24','16:00',0)),...cwa,'現在還沒日落，燈會關著',wire);
+    check(one(at2('2026-06-20','04:50',0)),...cwa,'現在快日出了，燈會關著',wire);
+    check(one(at2('2026-12-25','06:10',0)),...cwa,wire); // 沒有截止紀錄，不猜
+    for (const [t,known] of [['06:10',1],['06:35',1],['06:36',0],['09:00',0]]) {
+        const s=empty(), c={...base,...at2('2026-12-25','06:06',0),event_type:'LAMP_OFF',event_id:'cut'};
+        add(s,{...c,phase:'REQUESTED',revision:1,seq:8,lamp_feedback:'UNKNOWN',decision_reason:'CUTOFF_REACHED'});
+        add(s,{...c,phase:'CONFIRMED',revision:2,seq:9,lamp_feedback:'OFF',decision_reason:'OPTICAL_MATCH'});
+        check(add(s,{...fault,...at2('2026-12-25',t,0),seq:20}).job,...cwa,...(known?['現在快日出了，燈會關著']:[]),wire);
+    }
+    check(one({control_strategy:'BLOCKED'}),...eye,'燈先不會亮',wire);
+    check(one({mode:'MANUAL',control_strategy:'MANUAL'}),...eye,'現在由人開燈關燈',wire);
+    const heal=change=>{const s=empty(); add(s,{...fault,...change}); return add(s,{...recovery,...change}).job;};
+    for (const [command,feedback,rows] of [['ON','ON',['現在燈亮著，天亮就會關']],['OFF','OFF',['現在燈關著，天黑就會亮']],
+        ['ON','OFF',[]],['OFF','ON',[]],['ON','UNKNOWN',[]],['OFF','PENDING',[]]])
+        check(heal({control_strategy:'NORMAL',lamp_command:command,lamp_feedback:feedback}),'🟢 光線感應器好了','恢復看天色開關燈',...rows);
+    check(heal({control_strategy:'BLOCKED'}),'🟢 光線感應器好了','但是燈還不能用，請去看看');
+    check(heal({mode:'MANUAL',control_strategy:'MANUAL'}),'🟢 光線感應器好了','現在由人開燈關燈');
+    const bad={phase:'FAILED',control_strategy:'BLOCKED',lamp_command:'OFF'};
+    for (const [type,sick,well] of [
+        ['CWA_FAULT',['🟡 拿不到日落時間','燈先不會亮','請去看看網路'],'🟢 拿到日落時間了'],
+        ['OFFLINE',['🟡 網路斷掉了','請去看看網路和電線'],'🟢 網路好了'],
+        ['TIME_FAULT',['🔴 裝置的時間不準了','燈先不會亮','請去看看網路'],'🟢 裝置的時間好了'],
+        ['SCHEDULE_FAULT',['🔴 不知道幾點天黑','燈先不會亮','請找管理的人幫忙'],'🟢 知道幾點天黑了']]) {
+        check(one({...bad,event_type:type}),...sick);
+        check(heal({event_type:type}),well);
+    }
+    check(one({event_type:'CWA_FAULT',control_strategy:'NORMAL'}),'🟡 拿不到日落時間','請去看看網路');
+    const off=['🔴 燈怪怪的，先關掉了','請去看看燈和電線','弄好後，重新插電'];
+    const lit=['🔴 燈怪怪的，可能還亮著','還亮的話，先拔掉燈的插頭','再去看看燈和電線','弄好後，重新插電'];
+    check(one({...bad,event_type:'LAMP_FAULT',lamp_feedback:'UNKNOWN'}),...off);
+    check(one({...bad,event_type:'LAMP_FAULT',lamp_feedback:'ON'}),...lit);
+    check(one({...bad,event_type:'LAMP_ON',lamp_feedback:'OFF'}),...off);
+    check(one({...bad,event_type:'LAMP_OFF',lamp_feedback:'UNKNOWN'}),...lit);
 });

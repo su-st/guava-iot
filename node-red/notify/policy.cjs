@@ -193,6 +193,55 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
             '其餘未解除項目 '+(open.map(x=>fault[x.type][0]).join('、') || '無'));
     }
     lines.push('建議 '+advice);
+    // LINE 只放看得懂的短句，最多四行。上面的完整內容留在 job.detail，不送進 LINE。
+    // 此函式會整段嵌入 Node-RED，文字對照須留在函式內。
+    const [,hh,mm] = (m.time_valid && /T(\d\d):(\d\d)/.exec(m.timestamp)) || [];
+    const hour = Number(hh);
+    const clock = hh === undefined ? '時間還不知道' :
+        (hour < 5 ? '半夜' : hour < 12 ? '早上' : hour < 13 ? '中午' : hour < 18 ? '下午' : '晚上')+
+        ' '+(hour % 12 || 12)+':'+mm;
+    // 事件不含當天日落時間，不能寫出或寫死。備援關燈可能在日落前，只有清晨才說快日出。
+    const backup = '光線感應器沒反應，改看氣象署時間，現在'+
+        (type === 'LAMP_ON' ? '已經日落' : hour < 12 ? '快日出了' : '還沒日落');
+    const because = {SUNSET_REACHED:'天黑了',DARK_CONFIRMED:'天黑了',BRIGHT_CONFIRMED:'變亮了',
+        CUTOFF_REACHED:'快天亮了',MANUAL:'有人按了開關',MANUAL_ENDED:'改回自動了',AUTO_OFF:'現在不用開燈',
+        CWA_S0:backup,
+        SAFETY_LOCK:'燈怪怪的',CLOCK_INVALID:'裝置的時間不準了',NO_USABLE_PAIR:'不知道幾點天黑'}[origin] ?? '還不知道';
+    // 光學回饋仍亮，或關燈後沒有確認到滅，不能說已經關掉。
+    const maybeLit = m.lamp_feedback === 'ON' || (type === 'LAMP_OFF' && m.lamp_feedback !== 'OFF');
+    const blocked = m.control_strategy === 'BLOCKED';
+    const dark = blocked ? ['燈先不會亮'] : [];
+    // S0 事件的 lamp_command 即當輪備援判斷。事件沒有日出時間：五點前，或剛在 30 分鐘內
+    // 因截止關燈，才能確定還沒日出（截止為日出前 30 分鐘）。其餘早上時段不猜，不寫狀態。
+    const beforeDawn = hour < 5 || (hour < 12 && Object.values(state.incidents).some(x =>
+        x.type === 'LAMP_OFF' && ['CUTOFF_REACHED','CWA_S0'].includes(x.reason) &&
+        Date.parse(m.timestamp)-Date.parse(x.at) >= 0 && Date.parse(m.timestamp)-Date.parse(x.at) < 1800000));
+    const lampNow = hh === undefined ? [] : m.lamp_command === 'ON' ? ['現在已經日落，燈會開著'] :
+        hour >= 12 ? ['現在還沒日落，燈會關著'] : beforeDawn ? ['現在快日出了，燈會關著'] : [];
+    // 恢復時的燈狀態須命令與光學回饋一致，否則不寫。
+    const litNow = m.lamp_command !== m.lamp_feedback ? [] :
+        [m.lamp_feedback === 'ON' ? '現在燈亮著，天亮就會關' : '現在燈關著，天黑就會亮'];
+    const short = lamp && phase === 'CONFIRMED' ?
+        [type === 'LAMP_ON' ? '🟢 燈亮了' : '⚪ 燈關了', clock, '因為：'+because] :
+        recovered ? {
+            AMBIENT_FAULT:['🟢 光線感應器好了',...(blocked ? ['但是燈還不能用，請去看看'] :
+                m.mode === 'MANUAL' ? ['現在由人開燈關燈'] : ['恢復看天色開關燈',...litNow])],
+            CWA_FAULT:['🟢 拿到日落時間了'],
+            OFFLINE:['🟢 網路好了'],
+            TIME_FAULT:['🟢 裝置的時間好了'],
+            SCHEDULE_FAULT:['🟢 知道幾點天黑了'],
+            LAMP_FAULT:['🟢 燈好了']
+        }[type] : lamp || type === 'LAMP_FAULT' ? (maybeLit ?
+            ['🔴 燈怪怪的，可能還亮著','還亮的話，先拔掉燈的插頭','再去看看燈和電線','弄好後，重新插電'] :
+            ['🔴 燈怪怪的，先關掉了','請去看看燈和電線','弄好後，重新插電']) : {
+            AMBIENT_FAULT:['🟡 光線感應器沒有反應',...(blocked ? ['現在不知道天色亮還是暗','燈先不會亮'] :
+                m.mode === 'MANUAL' ? ['現在不知道天色亮還是暗','現在由人開燈關燈'] :
+                ['已改看氣象署的日落時間',...lampNow]),'請去看看感應器的線有沒有掉'],
+            CWA_FAULT:['🟡 拿不到日落時間',...dark,'請去看看網路'],
+            OFFLINE:['🟡 網路斷掉了','請去看看網路和電線'],
+            TIME_FAULT:['🔴 裝置的時間不準了',...dark,'請去看看網路'],
+            SCHEDULE_FAULT:['🔴 不知道幾點天黑',...dark,'請找管理的人幫忙']
+        }[type];
     // 新階段先取消仍排隊的舊通知，避免解除後送出舊警告。
     cancel(incident);
     const job = {key,incident,boot:m.boot_id,event_id:id,phase:noticePhase,mqtt_phase:phase,level,recipient_alias:alias,created:now,
@@ -201,7 +250,8 @@ function register(state, topic, m, cfg, uuid, now, retained=true) {
         limits:m.limitations,source:m.normal_source,
         trigger,
         status:demo ? 'LINE_TEST' : 'MOCK_ONLY',outcome:'PENDING',attempts:[],retry_key:uuid(),
-        body:JSON.stringify({to:alias,messages:[{type:'text',text:lines.join('\n')}]})};
+        body:JSON.stringify({to:alias,messages:[{type:'text',text:['測試中',...short].join('\n')}]}),
+        detail:lines.join('\n')};
     state.jobs[key]=job;
     return {job};
 }

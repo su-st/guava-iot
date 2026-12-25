@@ -71,7 +71,7 @@ class ReviewFourTests(unittest.TestCase):
             _, real = events(d, "LAMP_" + target)
             self.assertEqual((job["command_id"], job["event_time"]),
                              (real["command_id"], real["timestamp"]))
-            text = json.loads(job["body"])["messages"][0]["text"]
+            text = job["detail"]
             self.assertNotIn("目前燈具命令", text)
             self.assertIn("本事件命令 " + target, text)
             self.assertIn("確認時回饋 " + target, text)

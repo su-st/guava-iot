@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -21,6 +22,13 @@ for line in Path(sys.argv[1]).read_text("utf8").splitlines():
         events.setdefault(name, []).append(m)
 assert kinds == {"telemetry", "event", "status", "ack"}
 result = json.loads(subprocess.check_output(["node", "tests/demo/policy.cjs"], input=json.dumps(events).encode(), timeout=30))
+short = {k: [x["text"] for x in v] for k, v in result.items()}
+result = {k: [x["detail"] for x in v] for k, v in result.items()}
+# LINE 只放短句，完整內容仍在 detail。
+for t in sum(short.values(), []):
+    assert t.startswith("測試中\n") and len(t.split("\n")) <= 5 and not re.search("[A-Za-z]", t), t
+for word in ("因為：天黑了", "因為：變亮了", "因為：光線感應器沒反應，改看氣象署時間，現在已經日落", "光線感應器沒有反應", "光線感應器好了"):
+    assert any(word in t for t in short["video"]), word
 texts = result["video"]
 for word in ("觸發 日落", "觸發 光照", "觸發 備援", "環境光照感測異常", "採用氣象署 S0 時間備援"):
     assert any(word in t for t in texts), word
