@@ -1,6 +1,6 @@
 # T01～T28 追溯表
 
-以下均為最終驗收目標，尚未完成正式驗收。框架測試另見 phase2-report.md。
+以下均為最終驗收目標，尚未完成正式驗收。框架測試另見 phase2-report.md。第二塊展示板的實板結果見 [D_demo_1224_results.md](team/D_demo_1224_results.md)，不能直接當成正式驗收。
 
 
 

@@ -1,6 +1,104 @@
 # 芭樂園智慧綠光驅蛾裝置
 
-第二階段共同框架。Windows 11，所有指令從專案根目錄的 PowerShell 執行。預設完全離線，安裝套件時才需網路。無 GPIO、LINE、氣象署或 Broker 連線。韌體入口刻意阻止燒錄，請使用桌面 runner。
+用綠光驅趕夜間危害芭樂的蛾類。裝置會看天色與日落時間自動開關燈，並確認燈真的有亮。這是物聯網課程的期末專題，由 A、B、C、D 四人分工。
+
+> **目前狀態：** `d/demo-relay` 是**有人看管、只接低壓 LED** 的展示版，不是田區正式版。A、B、C、D 的最新成果還沒有全部合併。
+
+## 專題簡介
+
+- **自動開關：** 到了日落時間，而且天色持續變暗，才會開燈。短暫的光線變化不會讓燈一直閃。
+- **備援：** 環境光感測器壞掉時，改用中央氣象署的日落時間。
+- **確認燈況：** 燈旁另有一顆光線感測器。下了開燈命令卻沒看到光，就關燈並鎖定。
+- **手動控制：** 夜間可以從網頁開燈、關燈，時間到會回到自動。
+- **環境資料：** 收集光線、溫度、濕度與土壤讀值，在網頁查看歷史紀錄。
+- **通知：** 開關燈與異常會送 LINE，展示時使用測試帳號。
+
+```mermaid
+flowchart LR
+  S["感測器"] --> E["ESP32 控制"]
+  E --> R["繼電器與 LED"]
+  R -. 光 .-> S
+  E <-->|MQTT| N["Node-RED 平台"]
+  C["氣象署日出日落"] --> N
+  N --> D["網頁與歷史紀錄"]
+  N --> L["LINE 通知"]
+```
+
+## 四個人負責的資料夾
+
+| 人員 | 負責 | 主要資料夾 | 說明 |
+|---|---|---|---|
+| A | 硬體與實板 | `firmware/guava_controller/src/drivers`、`firmware/guava_controller/src/display`、`firmware/hardware_tests` | [A 硬體](docs/team/A_hardware.md) |
+| B | 日照計算與校正分析 | `sunset`、`light-calibration` | [B 日照](docs/team/B_solar.md) |
+| C | 網頁平台與資料儲存 | `node-red`（`notify` 除外） | [C 平台](docs/team/C_platform.md) |
+| D | 控制核心、契約、通知與整合 | `contracts`、`firmware/guava_controller/src/core`、`firmware/board_demo`、`node-red/notify`、`tools`、`tests/core`、`tests/demo` | [D 控制](docs/team/D_controller.md) |
+
+完整的網頁平台目前在 `c/platform` 分支，實測用的氣象署排程在 `b/solar` 分支。
+
+## 接線腳位（第二塊展示板，NodeMCU-32S）
+
+| 元件 | 訊號 | ESP32 腳位 | 注意 |
+|---|---|---|---|
+| 環境光感測器 | AO | GPIO34 | 腳位到 GND 要接 10 kΩ |
+| 燈旁光感測器 | AO | **GPIO35** | 腳位到 GND 要接 10 kΩ，和 LED 一起放在遮光盒內 |
+| 土壤感測器 | SIG | GPIO32 | 只有原始讀值，未校正 |
+| DHT11 溫濕度 | DATA | GPIO27 | |
+| OLED（SSD1306，128×64） | SDA／SCL | GPIO21／GPIO22 | |
+| 繼電器 | IN | GPIO25 | IN 到 GND 接下拉電阻，跳帽固定在 **H** |
+
+- 感測器與 OLED 接 **3.3 V**。繼電器用獨立的 **5 V**。所有 GND 要接在一起。
+- LED 串 330 Ω，接在繼電器的 **COM 與 NO**。**不可接市電或正式燈具。**
+- 跳帽放在 L 會一上電就亮燈，不可使用。改線前先斷電。
+- 燈旁原本接 GPIO33，因為拔線時讀值不正確而改到 GPIO35，[原因在這裡](docs/team/D_demo_gpio35.md)。另一塊板的既有韌體仍使用 GPIO33。
+
+## 怎麼執行
+
+以下在 Windows 11 的 PowerShell、專案根目錄執行。
+
+**1. 只想看程式能不能跑（不需要硬體）**　先做下方的「第一次準備」，再跑測試：
+
+```powershell
+$env:PYTHONPATH = "."
+.\.venv\Scripts\python.exe -m unittest discover -s tests/contracts
+```
+
+核心測試還需要 WSL Ubuntu 與 g++，先依「純 C++ 測試」編譯 `runner-linux`：
+
+```powershell
+$env:GUAVA_WSL = "1"
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests/core
+```
+
+**2. 開啟網頁平台**　切換到 `c/platform` 分支，照該分支的 `node-red/STARTUP.md` 操作。
+
+**3. 建置展示板韌體**　把 `firmware/board_demo/demo.example.json` 複製成 `.venv/demo/demo.local.json`，填入自己的設定與實測值。這個檔案含密碼，不可提交。
+
+```powershell
+.\tests\demo\check.ps1
+.\.venv\Scripts\python.exe -B tools/demo_station.py check
+.\.venv\Scripts\python.exe -B tools/demo_station.py build
+```
+
+`build` 只產生映像，不會燒錄。沒有填寫私人設定的版本不會控制燈。燒錄要先備份、量測並由組長核准，步驟見 [上板操作清單](docs/team/D_demo_1223_checklist.md)。
+
+## 測試結果摘要（2026-12-24 實板、12-26 電腦）
+
+| 測試 | 結果 |
+|---|---|
+| 天黑開燈、變亮關燈（8A、8B） | ✅ 通過 |
+| 拔環境光感測器改用備援、接回後恢復（8C、8D） | ✅ 通過 |
+| 亮燈時拔燈旁感測器（8E） | ⚠️ 第二版未重測，第一次燒錄已通過 |
+| 亮燈時斷繼電器 5 V | ✅ 約 4～5 秒鎖定，接回後沒有再亮 |
+| 網頁手動開關燈 | ✅ 通過 |
+| 冷上電 10 次、按 EN 11 次（7B） | ✅ 閃 0 次 |
+| 異常重置（7C） | ✅ 自動鎖定，斷電後解鎖 |
+| 電腦核心測試 | ✅ 151 項通過 |
+
+**還沒完成：** 四人成果的整合測試、田區測試、LED 功率與節電量、土壤與光照校正。完整數值、失敗紀錄與限制見 [第二版實板測試結果](docs/team/D_demo_1224_results.md)。
+
+---
+
+以下是開發用的詳細說明，保留各階段的內容。桌面測試預設離線，安裝套件時才需要網路。共同框架的正式韌體入口仍阻止燒錄，請使用桌面 runner。
 
 ## 第一次準備
 

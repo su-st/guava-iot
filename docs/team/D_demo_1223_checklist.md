@@ -4,6 +4,8 @@
 
 **12/23 晚間更新：燈旁光敏改接 GPIO35（原 GPIO33），環境光敏維持 GPIO34。由組長決定，會告知 A。原因與改版後的測試順序見 `docs/team/D_demo_gpio35.md`。**
 
+**12/24 測試已完成，結果見 [D_demo_1224_results.md](D_demo_1224_results.md)。** 下面保留空白表格，供之後重做時使用。門檻已改成現在用的值。第二版的設定另有四項不同：`phase1_passed=true`、`manual_on=true`、`manual_max_s=300`、`lamp.disconnected_max=21`。
+
 **任何時候看到這些，先拔電再說：** 不該亮卻亮、冒煙、發燙、有焦味、**板子反覆重啟**（`boot=` 一直重複出現）。電壓掉太低時，晶片可能當成正常上電而不鎖定，暗處約 21 秒後會再開燈，所以反覆重啟時不要等。**不要做：** 改數字湊過檢查、用 `erase_flash`、把密碼或備份貼到群組或 AI。
 
 ## 0. 中午前先確認（B、C 少一項，晚上燈就不會自動亮）
@@ -36,7 +38,7 @@ notepad .venv\demo\demo.local.json
 | ☐ | IN 對 GND 裝好外部下拉電阻。IN 不接 GPIO25、模組供電時燈是**滅**的 | 滅／亮 | 滅才可填 `external_off_resistor`: `true` |
 | ☐ | 裝好電阻、接回 GPIO25，冷上電 10 次＋按 EN 10 次，燈一次都沒閃 | 閃＿＿次 | `boot_trials`: 20、`boot_glitches`: 0 |
 | ☐ | 環境光：拔線（10 kΩ 留在板上） | 最大＿＿ | 已填 `disconnected_max`: 0、`valid_min`: 50。讀值要是 **0** |
-| ☐ | 環境光：一般室內燈（不要手電筒直照） | 最小＿＿ 最大＿＿ | 已填 `bright_raw`: 710。最大要**低於 710**，最小要大於 50 |
+| ☐ | 環境光：一般室內燈（不要手電筒直照） | 最小＿＿ 最大＿＿ | 已填 `bright_raw`: 1460。最大要**低於 1460**，最小要大於 50 |
 | ☐ | 環境光：用手遮暗（不要完全封死） | 最小＿＿ 最大＿＿ | 已填 `dark_raw`: 1672、`valid_max`: 4095。最小要**高於 1672**，最大要小於 4095 |
 | ☐ | 燈旁（**GPIO35**，對 GND 接 10 kΩ）：LED 和感測器用不透光套管罩好，拔線 | 最大＿＿ | `lamp.disconnected_max` = 最大；`shielded`: `true` |
 | ☐ | 燈旁：燈亮 | 最小＿＿ 最大＿＿ | `lamp.on_min` = 最小－50；`on_max` = 最大＋50 |
@@ -53,19 +55,19 @@ notepad .venv\demo\demo.local.json
 station: isolated=true  profile=1223  ttl=30  lease=600  earliest=1797868800  latest=1798646400
          clock_ttl=14400  max_jump=5  feedback_timeout=5  feedback_age=3
          adc_ms=200  dht_ms=2500  adc_age=1500  dht_age=6000  gap_s=5  recovery_samples=5
-         ntp=time.stdtime.gov.tw  client_id=demo-esp01  host_boot=demo-host-1223  approved_config=demo-1223
+         ntp=time.stdtime.gov.tw  client_id=demo-esp01  host_boot=＜C 提供的主機識別＞  approved_config=demo-1223
 demo:    supervised=true  low_voltage_led_only=true  max_on_s=600  dark_s=20  bright_s=10  suspect_s=3
          sunrise_margin_s=1800  phase1_passed=false  manual_on=false  manual_max_s=0
 lamp:    settle_ms=300  max_gap_ms=1500  samples=3
 ```
 
-**私下填，不要傳出去：** `ssid`、`wifi_pass`、`user`（`esp01-dev`）、`password`（C 給）、`broker`（`mqtt://C的IP:1884`）。`efuse_hex` 在第 3 步填，先填 `010203040506` 才能檢查其他欄位。
+**私下填，不要傳出去：** `ssid`、`wifi_pass`、`user`、`password`（都由 C 私下給）、`broker`（`mqtt://C的IP:1884`）。`efuse_hex` 在第 3 步填，先填 `010203040506` 才能檢查其他欄位。
 
 ```powershell
 .\.venv\Scripts\python.exe -B tools/demo_station.py check
 ```
 
-- **通過：** 出現「展示站設定格式通過」。「排程門檻」應是 `valid_min` 50、`on_below` 2473、`off_above` 3435、`valid_max` 4095（12/22 已驗算；環境光重算過才會不同）。把這四個數字，連同 `demo-1223`、`demo-host-1223` 給 B 做排程。
+- **通過：** 出現「展示站設定格式通過」。「排程門檻」應是 `valid_min` 50、`on_below` 2473、`off_above` 2685、`valid_max` 4095（12/24 工具輸出；環境光重算過才會不同）。把這四個數字，連同 `demo-1223` 和 C 提供的主機識別給 B 做排程。
 - **沒過：** 看「檢查項目」後面的欄位名，回去查那一欄。只寫「停止」通常是 JSON 少了逗號或引號。
 - 收到 B 的檔案後核對，要出現「排程通過」。沒過就把檢查項目告訴 B，請 B 重做，不要自己改檔。
 
@@ -137,7 +139,7 @@ Move-Item .venv\demo\build,.venv\demo\inventory.json,.venv\demo\private_demo.hpp
 
 ## 5. 18:55 燒錄（**組長核准簽名：＿＿＿**）
 
-核准前確認：☐ 第 1 步每一格都是**實測值**，IN 空接已用數位電表複量　☐ GPIO34、GPIO35 對 GND 各有 10 kΩ，環境光低於 710／高於 1672 都符合　☐ 誤動作 20 次都是 0　☐ 備份兩份一致　☐ MAC 是這塊板　☐ 第 4 步剛通過　☐ GPIO25 線仍拔掉
+核准前確認：☐ 第 1 步每一格都是**實測值**，IN 空接已用數位電表複量　☐ GPIO34、GPIO35 對 GND 各有 10 kΩ，環境光低於 1460／高於 1672 都符合　☐ 誤動作 20 次都是 0　☐ 備份兩份一致　☐ MAC 是這塊板　☐ 第 4 步剛通過　☐ GPIO25 線仍拔掉
 
 先確認映像沒被動過，要出現四個 `True`：
 
@@ -172,7 +174,7 @@ Set-Location C:\guava-iot-demo
 
 | ☐ | 狀態 | 通過條件 | 記錄 |
 |---|---|---|---|
-| ☐ | 開室內燈 | 一直**低於 710** | 最小＿＿ 最大＿＿ |
+| ☐ | 開室內燈 | 一直**低於 1460** | 最小＿＿ 最大＿＿ |
 | ☐ | 用手遮暗 | 一直**高於 1672** | 最小＿＿ 最大＿＿ |
 
 - **有一項不符合就停止**，不接繼電器、不發布排程。拔電查 GPIO34 的 10 kΩ，仍不符合就回第 1 步重算，B 重做排程，再重新建置與核准燒錄。
@@ -211,7 +213,7 @@ Set-Location C:\guava-iot-demo
 
 **C. 故意做一次異常重置（10 分鐘）**
 
-用晶片內建的看門狗讓板子自己重置，不會寫入 Flash。**這個方法 D 只核對過晶片定義，沒有在實板試過。** 先在監看視窗按 Ctrl+C，再到第 3 步的視窗逐行執行：
+用晶片內建的看門狗讓板子自己重置，不會寫入 Flash。**12/24 實板結果：照下面分三次執行沒有觸發**，因為每個指令都會重新開埠，板子就重開回正常模式。改成用同一次連線寫入這三個暫存器才成功，約 9 秒後重置。以下三行保留作為暫存器與數值的紀錄。原步驟：先在監看視窗按 Ctrl+C，再到第 3 步的視窗逐行執行：
 
 ```powershell
 & $et $esp --chip esp32 --port $port --no-stub --after no_reset write_mem 0x3FF480A4 0x50D83AA1
@@ -240,7 +242,7 @@ Set-Location C:\guava-iot-demo
 環境光感測器先用室內燈照著，由 C 發布：
 
 ```powershell
-& "C:\Program Files\mosquitto\mosquitto_pub.exe" -h 127.0.0.1 -p 1884 -u guava-scheduler -P 排程帳號密碼 -q 1 -r -t guava/esp01/schedule -f C:\路徑\B的排程.json
+& "C:\Program Files\mosquitto\mosquitto_pub.exe" -h 127.0.0.1 -p 1884 -u 排程帳號 -P 排程帳號密碼 -q 1 -r -t guava/esp01/schedule -f C:\路徑\B的排程.json
 ```
 
 **通過：** 幾秒內 `DEMO` 那行的 `schedule=` 變成 B 的版本號。沒變：查檔案是否剛通過 `schedule` 核對、有沒有加 `-r`、`host_boot` 是否一致。
@@ -268,6 +270,6 @@ Set-Location C:\guava-iot-demo
 **給 C：新增排程帳號（下午做，在 C 的專案目錄）。** 重跑 `make_broker.py` 會蓋掉，要再做一次。做完重開 Broker，之後每次重開都要重新發布排程。
 
 ```powershell
-& "C:\Program Files\mosquitto\mosquitto_passwd.exe" config\mosquitto-measured.passwd guava-scheduler
-Add-Content -Encoding ascii config\mosquitto-measured.acl "`nuser guava-scheduler`ntopic write guava/esp01/schedule"
+& "C:\Program Files\mosquitto\mosquitto_passwd.exe" config\mosquitto-measured.passwd 排程帳號
+Add-Content -Encoding ascii config\mosquitto-measured.acl "`nuser 排程帳號`ntopic write guava/esp01/schedule"
 ```
