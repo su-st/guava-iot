@@ -1,0 +1,39 @@
+{
+  "ack": {
+    "CORE_ACCEPTED": "控制核心已受理",
+    "TARGET_SET": "已設定輸出",
+    "MANUAL_DISABLED": "裝置尚未開放手動開燈",
+    "NOT_NIGHT": "目前不是夜間可開燈時段",
+    "LEASE_LIMIT": "超過手動時限，或本次連續亮燈額度不足，請稍後再試",
+    "AMBIENT_FAULT": "環境光感測異常，改由備援控制",
+    "MANUAL_OFF_ACTIVE": "手動關燈中，請先按「返回自動」",
+    "SAFETY_LOCK": "安全鎖定中，需到現場檢查並重新上電",
+    "TIME": "裝置時間無效或命令已過期",
+    "NO_SCHEDULE": "沒有有效的日落排程",
+    "DRIVER": "裝置拒絕輸出",
+    "LEDGER_FULL": "本次開機的命令已額滿，不能再手動開燈，關燈與返回自動仍可用",
+    "SEQUENCE": "命令未被接受",
+    "ID_CONFLICT": "命令未被接受",
+    "POLICY": "命令未被接受"
+  },
+  "trigger": {
+    "SUNSET_REACHED": "日落",
+    "DARK_CONFIRMED": "光照",
+    "BRIGHT_CONFIRMED": "光照",
+    "CWA_S0": "備援",
+    "AMBIENT_FAULT": "備援",
+    "AMBIENT_UNAVAILABLE": "備援",
+    "CUTOFF_REACHED": "日落（夜間時段結束）",
+    "MANUAL": "手動",
+    "MANUAL_ENDED": "手動（返回自動）",
+    "FEEDBACK_MISMATCH": "燈具故障（回饋不符）",
+    "FEEDBACK_UNCONFIRMED": "燈具故障（未獲確認）",
+    "GUARD_LOCK_RESTORED": "異常重置後鎖定，需到現場檢查並重新上電",
+    "SAFETY_LOCK": "安全鎖定",
+    "CLOCK_INVALID": "時間無效",
+    "NO_USABLE_PAIR": "沒有可用排程",
+    "LINK_DOWN": "連線中斷",
+    "CWA_UNAVAILABLE": "氣象署資料無法取得",
+    "AUTO_OFF": "自動關燈"
+  }
+}

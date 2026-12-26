@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS notifications (
  event_id TEXT, phase TEXT, recipient_alias TEXT, status TEXT NOT NULL, retry_key TEXT UNIQUE,
  PRIMARY KEY(event_id,phase,recipient_alias)
 );
+CREATE TABLE IF NOT EXISTS rejects (
+ id INTEGER PRIMARY KEY, received TEXT DEFAULT CURRENT_TIMESTAMP,
+ topic TEXT NOT NULL, size INTEGER NOT NULL, reason TEXT NOT NULL, raw_b64 TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS calibrations (
  site TEXT, day TEXT, version TEXT, normal_source TEXT NOT NULL,
  calibration_source TEXT NOT NULL CHECK(calibration_source='CWA'),
