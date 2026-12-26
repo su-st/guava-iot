@@ -4,6 +4,8 @@
   "dark_s": null,
   "bright_s": null,
   "max_gap_s": null,
+  "suspect_s": null,
+  "feedback_max_age_s": null,
   "threshold": null,
   "feedback_timeout_s": null,
   "command_ttl_s": null,
@@ -11,5 +13,8 @@
   "cutoff": null,
   "sunrise_margin_s": null,
   "clock_ttl_s": null,
+  "clock_max_jump_s": null,
+  "clock_min_epoch_s": null,
+  "clock_max_epoch_s": null,
   "recovery_samples": null
 }

@@ -1,0 +1,219 @@
+diff --git a/firmware/guava_controller/src/drivers/esp32_relay_output.hpp b/firmware/guava_controller/src/drivers/esp32_relay_output.hpp
+new file mode 100644
+index 0000000..65dc63e
+--- /dev/null
++++ b/firmware/guava_controller/src/drivers/esp32_relay_output.hpp
+@@ -0,0 +1,39 @@
++#pragma once
++#include "lamp_driver.hpp"
++#include <Arduino.h>
++
++namespace guava {
++
++// 單路 5V 光耦繼電器，GPIO25，只接低壓 LED 的 COM／NO 接點。
++// 有效電位由 A 實測後傳入。重置期間 GPIO25 為高阻，須靠外部電阻維持不動作，此類別無法代替。
++class Esp32RelayOutput final : public LampOutput {
++    const int off_, on_;
++    bool ready_ = false, released_ = false;
++public:
++    explicit Esp32RelayOutput(bool active_low)
++        : off_(active_low ? HIGH : LOW), on_(active_low ? LOW : HIGH) {}
++    bool beginOff() override {
++        if (released_) return false;
++        if (ready_) return true;
++        digitalWrite(25, off_); // 先設輸出鎖存，再切成輸出，避免切換瞬間誤動作
++        pinMode(25, OUTPUT);
++        digitalWrite(25, off_);
++        ready_ = true;
++        return true; // 只表示指令已執行，不代表接點或燈的實際狀態
++    }
++    bool write(bool on) override {
++        if (released_) return !on; // 已不驅動，OFF 視為受理，ON 一律拒絕
++        if (!ready_) return false;
++        digitalWrite(25, on ? on_ : off_);
++        return true;
++    }
++    // 停止驅動 GPIO25，交由外部電阻決定。鎖定後仍判定亮燈時使用，重新上電前不可恢復。
++    void release() {
++        if (released_) return;
++        released_ = true;
++        pinMode(25, INPUT);
++    }
++    bool released() const { return released_; }
++};
++
++}
+diff --git a/firmware/guava_controller/src/drivers/lamp_optical.hpp b/firmware/guava_controller/src/drivers/lamp_optical.hpp
+index 07309b6..f6b122d 100644
+--- a/firmware/guava_controller/src/drivers/lamp_optical.hpp
++++ b/firmware/guava_controller/src/drivers/lamp_optical.hpp
+@@ -14,6 +14,10 @@ struct OpticalProfile {
+     float off_min = -1, off_max = -1;
+     int64_t settle_ms = -1, max_age_ms = 0, max_pair_skew_ms = -1, max_gap_ms = 0;
+     unsigned required_samples = 0;
++    // 只有燈旁感測器與 LED 以不透光套管罩在一起時才可啟用，亮滅判定不再要求環境光有效。
++    // 必須同時提供實測的拔線最高讀值，兩個 lamp 區間都要高於它，避免把拔線當成亮燈。
++    bool ambient_independent = false;
++    float disconnected_max = -1;
+ };
+ 
+ class LampOptical {
+@@ -51,8 +55,11 @@ public:
+ 
+     bool profileValid() const {
+         const auto& p = profile_;
+-        return p.approved && p.adc_max > 0 &&
+-               band(p.ambient_min, p.ambient_max) && band(p.on_min, p.on_max) &&
++        const bool reference = p.ambient_independent ?
++            std::isfinite(p.disconnected_max) && p.disconnected_max >= 0 &&
++                p.on_min > p.disconnected_max && p.off_min > p.disconnected_max :
++            band(p.ambient_min, p.ambient_max);
++        return p.approved && p.adc_max > 0 && reference && band(p.on_min, p.on_max) &&
+                band(p.off_min, p.off_max) &&
+                (p.on_max < p.off_min || p.off_max < p.on_min) &&
+                p.settle_ms >= 0 && p.max_age_ms > 0 && p.max_gap_ms > 0 &&
+@@ -72,17 +79,21 @@ public:
+         if (now - command_ms_ < p.settle_ms) return invalidate(Feedback::Pending);
+         const auto& a = raw.ambient;
+         const auto& l = raw.lamp;
+-        if (!sampleOK(a, checked.ambient, now) || !sampleOK(l, checked.lamp, now))
++        const bool paired = !p.ambient_independent;
++        if ((paired && !sampleOK(a, checked.ambient, now)) || !sampleOK(l, checked.lamp, now))
+             return invalidate();
+-        const auto skew = a.sampled_ms >= l.sampled_ms ?
+-                          a.sampled_ms - l.sampled_ms : l.sampled_ms - a.sampled_ms;
+-        if (skew > p.max_pair_skew_ms) return invalidate();
+-        if (a.sampled_ms < last_ambient_ms_ || l.sampled_ms < last_lamp_ms_)
+-            return invalidate();
+-        if (a.sampled_ms == last_ambient_ms_ || l.sampled_ms == last_lamp_ms_) {
++        if (paired) {
++            const auto skew = a.sampled_ms >= l.sampled_ms ?
++                              a.sampled_ms - l.sampled_ms : l.sampled_ms - a.sampled_ms;
++            if (skew > p.max_pair_skew_ms || a.sampled_ms < last_ambient_ms_) return invalidate();
++        }
++        if (l.sampled_ms < last_lamp_ms_) return invalidate();
++        const bool same_lamp = l.sampled_ms == last_lamp_ms_;
++        const bool same_ambient = paired && a.sampled_ms == last_ambient_ms_;
++        if (same_lamp || same_ambient) {
+             // 相同樣本不增加持續計數。同戳卻改值或半套更新均不確認。
+-            if (a.sampled_ms == last_ambient_ms_ && l.sampled_ms == last_lamp_ms_ &&
+-                a.value == last_ambient_ && l.value == last_lamp_) return result_;
++            if (same_lamp && l.value == last_lamp_ &&
++                (!paired || (same_ambient && a.value == last_ambient_))) return result_;
+             return invalidate();
+         }
+         const auto gap = last_lamp_ms_ < 0 ? 0 : l.sampled_ms - last_lamp_ms_;
+@@ -90,7 +101,7 @@ public:
+         last_lamp_ms_ = l.sampled_ms;
+         last_ambient_ = a.value;
+         last_lamp_ = l.value;
+-        if (!inside(a.value, p.ambient_min, p.ambient_max)) return invalidate();
++        if (paired && !inside(a.value, p.ambient_min, p.ambient_max)) return invalidate();
+         Feedback evidence = Feedback::Unknown;
+         if (inside(l.value, p.on_min, p.on_max)) evidence = Feedback::On;
+         else if (inside(l.value, p.off_min, p.off_max)) evidence = Feedback::Off;
+diff --git a/firmware/hardware_tests/lamp_stubs/Arduino.h b/firmware/hardware_tests/lamp_stubs/Arduino.h
+index 72baeac..f18d204 100644
+--- a/firmware/hardware_tests/lamp_stubs/Arduino.h
++++ b/firmware/hardware_tests/lamp_stubs/Arduino.h
+@@ -3,6 +3,7 @@
+ #define HIGH 1
+ #define LOW 0
+ #define OUTPUT 1
++#define INPUT 0
+ // 桌面測試專用，紀錄輸出呼叫；不是 Arduino SDK。
+ namespace lamp_stub {
+ struct Call { char kind; int pin; int value; };
+diff --git a/firmware/hardware_tests/test_relay_feedback.cpp b/firmware/hardware_tests/test_relay_feedback.cpp
+new file mode 100644
+index 0000000..f9eab18
+--- /dev/null
++++ b/firmware/hardware_tests/test_relay_feedback.cpp
+@@ -0,0 +1,87 @@
++// 繼電器輸出順序與「燈旁遮罩」回饋的桌面檢查。數值皆為合成，不是實板門檻。
++#include "esp32_relay_output.hpp"
++#include <iostream>
++#include <stdexcept>
++using namespace guava;
++static int checks = 0;
++static int64_t clock_ms = 0;
++static void check(bool ok, const char* what) { ++checks; if (!ok) throw std::runtime_error(what); }
++
++static void relay(bool active_low) {
++    auto& calls = lamp_stub::calls;
++    calls.clear();
++    const int off = active_low ? HIGH : LOW, on = active_low ? LOW : HIGH;
++    Esp32RelayOutput output(active_low);
++    check(calls.empty() && !output.write(true) && calls.empty(), "constructor and pre-init touch nothing");
++    check(output.beginOff() && calls.size() == 3 && calls[0].kind == 'W' && calls[0].value == off &&
++          calls[1].kind == 'M' && calls[1].value == OUTPUT && calls[2].value == off, "OFF latched before output");
++    check(output.beginOff() && calls.size() == 3, "begin is idempotent");
++    check(output.write(true) && calls.back().value == on, "ON level");
++    check(output.write(false) && calls.back().value == off, "OFF level");
++    output.release();
++    check(output.released() && calls.back().kind == 'M' && calls.back().value == INPUT, "released to high impedance");
++    const auto n = calls.size();
++    check(!output.write(true) && output.write(false) && !output.beginOff() && calls.size() == n, "never drives again");
++    output.release();
++    check(calls.size() == n, "release is idempotent");
++    for (const auto& c : calls) check(c.pin == 25, "only GPIO25");
++}
++static OpticalProfile shielded() {
++    OpticalProfile p{};
++    p.approved = p.ambient_independent = true;
++    p.adc_max = 4095; p.disconnected_max = 500;
++    p.on_min = 800; p.on_max = 1600; p.off_min = 2400; p.off_max = 3900;
++    p.settle_ms = 100; p.max_age_ms = 1500; p.max_pair_skew_ms = 0; p.max_gap_ms = 1500;
++    p.required_samples = 2;
++    return p;
++}
++static Feedback observe(LampOptical& o, Sample ambient, float lamp, Health health = Health::Valid) {
++    RawSensorFrame raw;
++    raw.ambient = ambient;
++    raw.lamp = {lamp, health, clock_ms};
++    SensorSampler sampler({4095, LightDirection::RawForCore, 1500, 6000});
++    sampler.update(raw);
++    return o.observe(clock_ms, raw, sampler.poll(clock_ms));
++}
++int main() {
++    try {
++        relay(false);
++        relay(true);
++        LampOptical o(shielded());
++        o.afterCommand(0);
++        const Sample missing = noSensorSample();
++        clock_ms = 200;
++        check(observe(o, missing, 3000) == Feedback::Pending, "first dark sample");
++        clock_ms = 400;
++        check(observe(o, missing, 3000) == Feedback::Off, "OFF confirmed without ambient");
++        check(observe(o, missing, 3000) == Feedback::Off, "same sample keeps result");
++        check(observe(o, missing, 1000) == Feedback::Unknown, "same stamp changed value");
++        o.afterCommand(400);
++        clock_ms = 600;
++        observe(o, {0, Health::Valid, 600}, 1000);
++        clock_ms = 800;
++        check(observe(o, {0, Health::Valid, 800}, 1000) == Feedback::On, "ON confirmed, ambient unplugged");
++        clock_ms = 1000;
++        check(observe(o, missing, 300) == Feedback::Unknown, "lamp sensor unplugged never means ON");
++        clock_ms = 1200;
++        check(observe(o, missing, 0) == Feedback::Unknown, "lamp pulled down to zero");
++        clock_ms = 1400;
++        check(observe(o, missing, 4095) == Feedback::Unknown, "lamp saturated");
++        clock_ms = 1600;
++        check(observe(o, missing, 2000) == Feedback::Unknown, "between bands");
++        clock_ms = 1800;
++        check(observe(o, missing, 1000, Health::Missing) == Feedback::Unknown, "lamp missing");
++        auto bad = shielded(); bad.disconnected_max = -1;
++        check(!LampOptical(bad).profileValid(), "disconnect level required");
++        bad = shielded(); bad.on_min = 400;
++        check(!LampOptical(bad).profileValid(), "ON band overlaps disconnected lamp");
++        bad = shielded(); bad.on_max = 2500;
++        check(!LampOptical(bad).profileValid(), "overlapping bands");
++        bad = shielded(); bad.ambient_independent = false;
++        check(!LampOptical(bad).profileValid(), "default mode still needs ambient band");
++        std::cout << checks << " relay and shielded feedback checks OK\n";
++    } catch (const std::exception& e) {
++        std::cerr << "FAIL: " << e.what() << "\n";
++        return 1;
++    }
++}

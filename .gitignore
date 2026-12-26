@@ -15,6 +15,9 @@ __pycache__/
 *.pem
 *.key
 secrets.h
+private_station.hpp
+station.local.json
+/field-private/
 *cred*.json
 /config/*
 !/config/board.example.h
