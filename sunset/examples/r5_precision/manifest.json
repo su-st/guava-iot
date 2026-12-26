@@ -1,0 +1,74 @@
+[
+  {
+    "case": "positive_fraction",
+    "file": "positive_fraction.json",
+    "input_offset_min": 0.004166666666666667,
+    "expected_offset_seconds": 1,
+    "valid": true,
+    "reason": null
+  },
+  {
+    "case": "negative_fraction",
+    "file": "negative_fraction.json",
+    "input_offset_min": -0.004166666666666667,
+    "expected_offset_seconds": 0,
+    "valid": true,
+    "reason": null
+  },
+  {
+    "case": "positive_integer",
+    "file": "positive_integer.json",
+    "input_offset_min": 0.016666666666666666,
+    "expected_offset_seconds": 1,
+    "valid": true,
+    "reason": null
+  },
+  {
+    "case": "negative_integer",
+    "file": "negative_integer.json",
+    "input_offset_min": -0.016666666666666666,
+    "expected_offset_seconds": -1,
+    "valid": true,
+    "reason": null
+  },
+  {
+    "case": "positive_near_integer",
+    "file": "positive_near_integer.json",
+    "input_offset_min": 0.016666666675,
+    "expected_offset_seconds": 1,
+    "valid": true,
+    "reason": null
+  },
+  {
+    "case": "negative_near_integer",
+    "file": "negative_near_integer.json",
+    "input_offset_min": -0.016666666658333332,
+    "expected_offset_seconds": -1,
+    "valid": true,
+    "reason": null
+  },
+  {
+    "case": "positive_outside_tolerance",
+    "file": "positive_outside_tolerance.json",
+    "input_offset_min": 0.016666666833333333,
+    "expected_offset_seconds": 2,
+    "valid": true,
+    "reason": null
+  },
+  {
+    "case": "negative_outside_tolerance",
+    "file": "negative_outside_tolerance.json",
+    "input_offset_min": -0.0166666665,
+    "expected_offset_seconds": 0,
+    "valid": true,
+    "reason": null
+  },
+  {
+    "case": "cross_day",
+    "file": "cross_day.json",
+    "input_offset_min": 397.9916666666667,
+    "expected_offset_seconds": null,
+    "valid": false,
+    "reason": "預測天暗時間超出目標日期"
+  }
+]
