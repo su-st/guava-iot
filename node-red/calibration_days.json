@@ -1,0 +1,8 @@
+{
+  "說明": "天暗比日落晚幾分鐘。B 給資料後改這裡：late_min 填分鐘數，B 確認後 confirmed 改 true。三天都確認才會算平均和預估明天天暗。",
+  "days": [
+    { "date": "2026-12-22", "late_min": 8.35, "confirmed": true },
+    { "date": "2026-12-23", "late_min": 12.16, "confirmed": false },
+    { "date": "2026-12-24", "late_min": null, "confirmed": false }
+  ]
+}
