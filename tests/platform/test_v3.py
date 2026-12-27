@@ -1,5 +1,6 @@
 """v3 頁面的資料查詢與安裝程式：不補零、原因詞、燈控鎖定、LINE 規則不收就停下。"""
 import base64, json, subprocess, sys, tempfile, unittest
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,6 +61,20 @@ class Query(unittest.TestCase):
         q = base64.b64encode(json.dumps({"since": None, "until": None}).encode()).decode()
         with self.assertRaises(ValueError):
             v3.records(None, q)
+
+
+class Calibration(unittest.TestCase):
+    def next_dark(self, mins):
+        sun = {"2026-12-25": {"rise": None, "set": "2026-12-25T17:20:00+08:00"}}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "c.json")
+            p.write_text(json.dumps({"days": [{"date": f"2026-12-{22 + i}", "late_min": m, "confirmed": True} for i, m in enumerate(mins)]}), encoding="utf8")
+            return v3.calibration(p, sun, date(2026, 12, 24))
+
+    def test_next_dark_rounds_to_minute(self):
+        r = self.next_dark((8.35, 12.16, 5.32))                 # 17:28:36.6
+        self.assertEqual((r["avg"], r["next_dark"][11:16]), (8.61, "17:29"))
+        self.assertEqual(self.next_dark((8.4, 8.4, 8.4))["next_dark"][11:16], "17:28")   # 17:28:24 不進位
 
 
 if __name__ == "__main__":
