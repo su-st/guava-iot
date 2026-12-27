@@ -160,7 +160,8 @@ def calibration(path, sun, day):
     full = len(days) == 3 and all(d["min"] is not None and d["ok"] for d in days)
     avg = round(sum(d["min"] for d in days) / 3, 2) if full else None
     nxt = when(sun, day + timedelta(days=1), "set")
-    return {"days": days, "avg": avg, "next_dark": (nxt + timedelta(minutes=avg)).isoformat() if full and nxt else None}
+    # 網頁只取到分鐘，先加 30 秒，讓顯示變成四捨五入
+    return {"days": days, "avg": avg, "next_dark": (nxt + timedelta(minutes=avg, seconds=30)).isoformat() if full and nxt else None}
 
 
 def report(db, now, folder, calib):
