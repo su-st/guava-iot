@@ -83,7 +83,7 @@ $env:GUAVA_WSL = "1"
 
 `build` 只產生映像，不會燒錄。沒有填寫私人設定的版本不會控制燈。燒錄要先備份、量測並由組長核准，步驟見 [上板操作清單](docs/team/D_demo_1223_checklist.md)。
 
-## 測試結果摘要（2026-12-24 實板、12-26 電腦）
+## 測試結果摘要（2026-12-24 實板、12-28 電腦）
 
 | 測試 | 結果 |
 |---|---|
@@ -94,7 +94,9 @@ $env:GUAVA_WSL = "1"
 | 網頁手動開關燈 | ✅ 通過 |
 | 冷上電 10 次、按 EN 11 次（7B） | ✅ 閃 0 次 |
 | 異常重置（7C） | ✅ 自動鎖定，斷電後解鎖 |
-| 電腦核心測試 | ✅ 151 項通過 |
+| 電腦測試（2026-12-28 重跑） | ✅ 401 項通過、0 項失敗、1 項略過，其中核心測試 151 項全部通過。另有 20 支檢查程式全部通過 |
+
+公開的實測版網頁（`flows.measured.json`）預設鎖住燈控，不會送出開關燈命令。12/24 的手動開關燈，是在組長同意並開放燈控的版本上測的。模擬版（`flows.json`）可以操作，但只送模擬命令。
 
 **還沒完成：** 四人成果的整合測試、田區測試、LED 功率與節電量、土壤與光照校正。完整數值、失敗紀錄與限制見 [第二版實板測試結果](docs/team/D_demo_1224_results.md)。
 
@@ -108,9 +110,10 @@ $env:GUAVA_WSL = "1"
 py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 npm.cmd install --prefix .venv/nr --no-audit --no-fund --ignore-scripts node-red@4.1.20
+npm.cmd install --prefix .venv/nr --no-audit --no-fund --ignore-scripts node-red-node-daemon@0.6.0 @flowfuse/node-red-dashboard@1.41.0
 ```
 
-只有驗證流程匯入需要 Node.js 24 與上述 npm 安裝。已有本專案環境可直接測試。每次新開 PowerShell 設定本程序的模組搜尋路徑。
+流程匯入與核心測試需要 Node.js 24 與上述兩行 npm 安裝，少裝第二行的兩個套件會失敗。已有本專案環境可直接測試。每次新開 PowerShell 設定本程序的模組搜尋路徑。
 
 ```powershell
 $env:PYTHONPATH = "."

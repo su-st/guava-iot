@@ -9,7 +9,9 @@ const dir=fs.mkdtempSync(path.resolve('.venv/d-notify-'));
 const flows=[...build(['LOST_RESPONSE'],process.argv[2]),...platform];
 assert.equal(new Set(flows.map(n=>n.id)).size,flows.length);
 assert(!flows.some(n=>n.type.includes('http')));
-fs.writeFileSync(path.join(dir,'flows.json'),JSON.stringify(flows));
+// 與 import.cjs 相同：Dashboard 需要 HTTP 伺服器，離線測試不載入 ui-* 節點。
+const testFlows=flows.filter(n=>!n.type.startsWith('ui-'));
+fs.writeFileSync(path.join(dir,'flows.json'),JSON.stringify(testFlows));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const timer=setTimeout(()=>process.exit(2),15000);
 async function run(){
