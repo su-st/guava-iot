@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as work:
     cmd=next(n["func"] for n in flow if n.get("name")=="建立命令")
     assert "guava/esp01/command" in cmd and "measured" in cmd
     assert any("data/measured/" in str(n) and "--source measured" in str(n) for n in flow)
-    # 執行已審查的建立命令函式，僅回傳 JSON 給記憶體接收器。
+    # 實測版預設鎖定燈控：執行建立命令函式，三種操作都不得產生命令。
     js="""
     const vm=require("node:vm"),fs=require("node:fs");
     const src=fs.readFileSync(0,"utf8"), state={}, boot=JSON.parse(process.argv[1]);
@@ -97,17 +97,14 @@ with tempfile.TemporaryDirectory() as work:
     for(const op of ["ON","OFF","AUTO"]) {
       const p=vm.runInNewContext("(function(msg){"+src+"\\n})(msg)",
        {msg:{payload:op},Date:Clock,context:{get:k=>state[k],set:(k,v)=>state[k]=v},global:{get:k=>boot[k]}},
-       {timeout:1000})[0];
+       {timeout:1000});
       console.log(JSON.stringify(p));
     }
     """
     now=time(SIM["now"])
     out=subprocess.check_output(["node","-e",js,json.dumps(boot),str(int(now.timestamp()*1000))],
                                 input=cmd.encode(),timeout=10)
-    commands=Receiver(rx.cfg)
     for line,op in zip(out.splitlines(),["ON","OFF","AUTO"],strict=True):
-        packet=json.loads(line)
-        assert packet["qos"]==1 and packet["retain"] is False
-        assert commands.accept(packet["payload"].encode(),packet["topic"],now,False)["operation"]==op
-    print("C measured Dashboard config OK")
+        assert json.loads(line) is None,(op,"燈控鎖定時不得產生命令")
+    print("C measured Dashboard config, command locked OK")
     assert not rejected and stored==6,rejected

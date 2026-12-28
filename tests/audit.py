@@ -24,8 +24,12 @@ with tempfile.TemporaryDirectory() as folder:
     patterns = [r"-----BEGIN [A-Z ]*PRIVATE KEY-----",r"gh[pousr]_[A-Za-z0-9]{30,}",
                 r"(?i)bearer\s+\S{20,}",r"[\w.+-]+@[\w.-]+\.[a-z]{2,}",
                 r"(?im)^\s*(?:#define\s+)?(?:\w*PASSWORD|LINE_CHANNEL_ACCESS_TOKEN|LINE_USER_ID|CWA_API_KEY)[ =]+['\"]?[^'\"\s]+"] 
+    # 只排除這一行搜尋規則：檔名與整行內容都要完全相同，同檔其他行仍照常檢查
+    rule=("tests/platform/test_flows_measured.py",
+          '        self.assertIsNone(re.search(r"Bearer'+' [A-Za-z0-9+/=]{20,}", TEXT))')
     for name in files:
         body=Path(name).read_text("utf8")
+        body="\n".join("" if (name,line)==rule else line for line in body.split("\n"))
         for pattern in patterns:
             assert not re.search(pattern,body),name
     print("Git audit",len(files),"files",len(probes),"ignore probes")
